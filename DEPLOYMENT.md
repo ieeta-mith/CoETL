@@ -17,7 +17,8 @@ Services:
 |---|---|---|
 | `coetl-web` (Next.js) | behind the reverse proxy | the only user-facing UI |
 | `coetl-api` (FastAPI) | behind the reverse proxy | the only user-facing API |
-| Airflow api-server / scheduler | **no** | never publicly reachable; see §3 |
+| Airflow api-server / scheduler / dag-processor | **no** | never publicly reachable; see §3 |
+| Airflow metadata database | **no** | internal network only |
 | Supabase gateway | behind the reverse proxy | Studio and meta not published at all |
 | Postgres | **no** | internal network only |
 
@@ -54,6 +55,13 @@ headers where relevant.
 - [ ] **Backup destination and retention** — the backup script lands in M24; where the dumps go
       and how long they are kept is not decided.
 - [ ] **Monitoring / alerting** — out of scope for now; noted so it is not forgotten.
+- [ ] **Airflow auth manager** — currently SimpleAuthManager, which stores its password in
+      plaintext on an internal volume (mode `0600`, unprivileged owner, no published port).
+      Airflow warns against it for production-shaped deployments. Decide at M21 whether to keep it
+      or move to FAB/Keycloak. See `MIGRATION_PLAN.md` Q6.
+- [ ] **Airflow metadata database placement** — M01 runs a dedicated Postgres for it. When the
+      Supabase stack lands, decide whether it consolidates into that instance (as the prototype
+      did) or stays separate.
 
 ## 5. Not yet written
 

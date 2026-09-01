@@ -4,10 +4,10 @@ Migration of the **CoPipes** prototype (`~/Desktop/MITH/CoPipes`, upstream `ieet
 110 commits, 2025-01-27 → 2026-02-25) into this repository as **CoETL**, reconstructed as 27
 milestone commits with dependency-security updates and production hardening folded in.
 
-**Status:** in progress. Decisions Q1–Q5 taken and applied (§6); the two file deletions in §1
-confirmed. **M00** (`phase/00-scaffold-and-rebrand`) is open as a PR against `dev` and awaiting
-review — scaffold only, still no application code. **Next action once M00 merges: M01**
-(`phase/01-airflow-runtime`), branched from the updated `dev`.
+**Status:** in progress. Decisions Q1–Q8 taken and applied (§6); the two file deletions in §1
+confirmed. **M00 merged.** **M01** (`phase/01-airflow-runtime`) is open as a PR against `dev` and
+awaiting review — Airflow 3.3.1 runtime, image, env-driven config and Compose services, validated
+against a running stack. **Next action once M01 merges: M02** (`phase/02-test-harness`).
 
 Update this line as milestones land, so a fresh session can tell at a glance what is done and what
 is next.
@@ -150,6 +150,7 @@ What does need fixing, and will not be ported literally:
 | S6 | `SMTP_USER=fake_mail_user` / `SMTP_PASS=fake_mail_password` / `ENABLE_EMAIL_AUTOCONFIRM=true` | `.devcontainer/setup.sh` | Real SMTP required in prod; autoconfirm off. |
 | S7 | `POOLER_TENANT_ID=your-tenant-id` | `.devcontainer/setup.sh` | Real value required, no placeholder. |
 | S8 | `# new_passwd="d0notUseSpecialSymbolsForPq123-"` | `supabase/utils/db-passwd.sh:41` | Commented example in a vendored helper; scrubbed on port. |
+| S9 | `smtp_user = airflow` / `smtp_password = airflow` | `airflow/airflow.cfg:151-152` | **Found during M01**, not in the original scan. Not ported: no SMTP credential ships with Airflow, and mail configuration is M20's business. |
 
 No secret, placeholder or otherwise, will be committed in a `.env`. `.env.example` will contain
 **names and generation instructions only** — no assignable values.
@@ -219,8 +220,12 @@ to have no provider in that install set at all, which would make
 DAG import errors rather than task failures. The backend has the same class of problem with
 `pyjwt` (P8).
 
-I have not been able to prove this by building the image yet (no Docker at audit time — now
-resolved, see §8), so I am stating it as a strong suspicion, not a fact. Either way every
+**Confirmed and corrected in M01.** The image was built and every declared import exercised. Two
+corrections to the list above: there is a **seventh** undeclared import, `snappy`
+(`components/loading/file_export.py`), and all six original packages plus `snappy` install cleanly
+— `beautifulsoup4`, `chardet`, `jsonpath-ng`, `lxml`, `paramiko` and `scipy` are all present in the
+Airflow 3.3.1 constraints file, so declaring them costs nothing. `python-snappy` 0.7.x uses the
+cramjam backend and needs no system `libsnappy`. Either way every
 third-party import gets declared explicitly and pinned, and the import-smoke test in M02 makes
 this category of bug impossible to reintroduce. **This is the concrete evidence that the component
 test suite is warranted: a one-line import test would have caught it.**
@@ -308,6 +313,42 @@ handling elsewhere goes with it: `config.py`'s `IS_CODESPACES` branch, the
 **Q5 — pandas → 3.0.5.** Explained below; my recommendation changed after checking the actual
 requirement metadata.
 
+**Q6 — Airflow auth manager → SimpleAuthManager.** FAB is not installed. Rationale: Q3 already
+established that no human uses the Airflow UI, so a full Flask-AppBuilder user store buys nothing
+and adds surface. Consequence handled in M01: SimpleAuthManager normally *generates* a random
+password per user, writes it to
+`$AIRFLOW_HOME/simple_auth_manager_passwords.json.generated` and prints it to the api-server log.
+Both are unacceptable here — a generated value would drift whenever the volume is lost, breaking
+the backend's API client, and it would put a live credential in the logs. `init.sh` therefore
+seeds that file from `AIRFLOW_ADMIN_PASSWORD` before the api-server starts, mode `0600`.
+
+> ⚠️ **Open — revisit at M21.** Airflow 3.3.1 emits a runtime warning when SimpleAuthManager is
+> used in a production-shaped deployment: it stores passwords in **plaintext** in that file and
+> recommends FAB or Keycloak instead. The seeding above removes the *logging* half of the warning
+> but not the plaintext-at-rest half. The file sits on an internal named volume, mode `0600`,
+> owned by the unprivileged `airflow` user, in a container that publishes no port — so reading it
+> already requires host or container access. This is acceptable for now and is **not** settled for
+> go-live; M21 decides between keeping it and moving to FAB or Keycloak.
+
+**Q7 — The notebook-execution stack is not installed.** `papermill`, `scrapbook`,
+`jupyter-client`, `jupyterlab`, `notebook`, `jupyter-core`, `ipykernel` and
+`apache-airflow-providers-papermill` are all left out of the Airflow image. Only the analysis
+notebook components use any of it, nothing imports `jupyterlab` or `notebook` at all (they were
+transitive baggage from the `jupyter` metapackage), and which components are kept is still being
+decided. It lands with those components if they are kept. This supersedes the dependency line in
+M07.
+
+**Q8 — supabase-py is deferred out of the Airflow image.** It currently cannot be installed
+alongside Airflow 3.3.1: `supabase` 2.31.0 requires `realtime` 2.31.0, which caps `websockets` at
+`<16`, while the Airflow constraints pin `websockets==16.1.1`. No supabase release lifts the cap,
+including the 3.0.0 alpha. Exactly one component needs it
+(`components/utils/supabase_storage.py`), so it moves to that component's milestone. Three options
+there, to be decided then: override the `websockets` constraint for the image (diverging from the
+tested set for one package — Airflow core does not require `websockets` directly); wait for
+supabase-py to support `websockets` 16; or call the Storage REST API with `httpx`, which is
+already in the constraints at 0.28.1 and is already a supabase-py dependency. The third keeps us
+inside the tested set and touches one file.
+
 ### Q5 in full
 
 `pandas` is the library every ETL and harmonization component uses to hold tables of data in
@@ -355,12 +396,15 @@ No application code. · *Source:* `5ff70d0`, `0910fc8`, `ffa13ea` · *Deps:* non
 **M01 · `phase/01-airflow-runtime`**
 Airflow image, env-driven config replacing the committed `airflow.cfg`, init entrypoint, dev
 compose skeleton. · *Source:* `d5ccbf3`, `0d84f1a`, `d7eca52`, `airflow/{Dockerfile,airflow.cfg,init.sh}`
-· *Deps:* **airflow 2.10.4→3.3.1** (EOL + 50 advisories); providers `postgres` 5.14.0→7.0.1,
-`papermill` 3.8.2→3.13.2, `standard` 1.17.0 added; base `apache/airflow:3.3.1-python3.12`; a pinned
+· *Deps:* **airflow 2.10.4→3.3.1** (EOL + 50 advisories); providers `postgres` 5.14.0→7.0.1 and
+`standard` 1.17.0 added — both at the versions the Airflow 3.3.1 constraints file pins, not PyPI
+latest (7.0.2/1.18.0), which are outside the tested set and fix no advisory. The `papermill`
+provider is **not** installed (Q7). Base `apache/airflow:3.3.1-python3.12`; a pinned
 `requirements-airflow.txt` replacing the floating install, **declaring every third-party import the
 components actually use** (P7: `beautifulsoup4`, `lxml`, `paramiko`, `jsonpath-ng`, `chardet`,
-`scipy`). · *Hardened here:* S1–S3, P3 (fernet key, no XCom pickling, no default admin, no
-committed connection string).
+`scipy`, plus `python-snappy` found in M01). supabase-py deferred (Q8). · *Hardened here:* S1–S3,
+S9, P3 (fernet key, XCom pickling gone with Airflow 3, no default admin, no committed connection
+string), and P2 for Airflow — no service publishes a port, in any compose file.
 
 **M02 · `phase/02-test-harness`** 🆕
 The test foundation, before any component lands. `pytest` + `pytest-cov` config, a `tests/` layout
