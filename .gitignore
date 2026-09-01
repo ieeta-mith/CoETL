@@ -172,3 +172,52 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+# ---------------------------------------------------------------------------
+# Node / Next.js (frontend)
+# ---------------------------------------------------------------------------
+node_modules/
+.pnp
+.pnp.*
+.next/
+out/
+.npm
+.yarn/
+*.tsbuildinfo
+next-env.d.ts
+.eslintcache
+coverage/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.vercel
+
+# ---------------------------------------------------------------------------
+# Editors / OS
+# ---------------------------------------------------------------------------
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+
+# ---------------------------------------------------------------------------
+# Airflow runtime state (generated, never committed)
+# ---------------------------------------------------------------------------
+airflow/logs/
+airflow/data/
+airflow/dags/users/
+airflow/plugins/__pycache__/
+
+# ---------------------------------------------------------------------------
+# Supabase runtime state (generated, never committed)
+# ---------------------------------------------------------------------------
+supabase/volumes/db/data/
+supabase/volumes/storage/
+supabase/volumes/logs/
+
+# ---------------------------------------------------------------------------
+# Local overrides and uploaded data
+# ---------------------------------------------------------------------------
+docker-compose.override.yml
+shared-data/
