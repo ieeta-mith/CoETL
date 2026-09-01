@@ -26,5 +26,4 @@ RUN pip install --no-cache-dir \
       --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.3.1/constraints-3.12.txt" \
       -r /opt/airflow/requirements-airflow.txt
 
-# No DAGs are copied in: this image is the runtime only. Workflow DAGs are mounted at runtime and
-# the ETL components arrive in a later milestone.
+# No DAGs are copied into the image: this is the runtime only, and DAGs are mounted at run time.

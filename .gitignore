@@ -221,3 +221,10 @@ supabase/volumes/logs/
 # ---------------------------------------------------------------------------
 docker-compose.override.yml
 shared-data/
+
+# ---------------------------------------------------------------------------
+# Working documents (kept locally, not part of the repository)
+# ---------------------------------------------------------------------------
+CLAUDE.md
+MIGRATION_PLAN.md
+DEPLOYMENT.md
