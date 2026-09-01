@@ -32,12 +32,12 @@ or operate.
 
 The Airflow UI is deliberately not exposed: abstracting it away is the point of the platform, and
 CoETL's own API is the only user-facing path. Developer access for debugging goes through an SSH
-tunnel or a local-only Compose override — see `DEPLOYMENT.md`.
+tunnel to the internal container, or a local-only Compose override.
 
 ## Repository layout
 
-The layout below is the target shape. Directories appear as the milestones that introduce
-them land — see `MIGRATION_PLAN.md` §7.
+The layout below is the target shape; directories appear as the work that introduces them
+lands.
 
 ```
 airflow/          Airflow image, entrypoint and DAGs
@@ -51,22 +51,17 @@ tests/            pytest suite, mirroring airflow/dags/components/
 
 ## Status
 
-CoETL is under active development, built out as a sequence of reviewed milestones with
+CoETL is under active development, built out as a sequence of reviewed changes with
 dependency-security updates and production hardening folded in.
-
-- `MIGRATION_PLAN.md` — the living tracker: security audit, production-readiness findings,
-  decisions taken, and the 27 milestones in order. Its **Status** line says where things stand.
-- `CLAUDE.md` — the standing engineering rules for the project.
-- `DEPLOYMENT.md` — deployment target, prerequisites, and the operational items still open.
-
-Application code arrives from M01 onwards; this repository is currently scaffold only.
 
 ## Getting started
 
-Deployment is Docker Compose on a single VM. Setup, required environment variables and the
-open reverse-proxy/TLS/domain items are documented in `DEPLOYMENT.md`. Copy `.env.example` to
-`.env` and generate a real value for every name in it — the example file deliberately ships no
-assignable values, not even placeholders.
+Deployment is Docker Compose on a single VM. Copy `.env.example` to `.env` and generate a real
+value for every name in it — the example file deliberately ships no assignable values, not even
+placeholders, so there is no default credential to forget to change.
+
+The domain, reverse proxy and TLS termination are not decided yet; nothing here hardcodes a
+domain, and services listen on configurable internal ports.
 
 ## License
 

@@ -1,11 +1,10 @@
 # CoETL - base Compose stack.
 #
-# At this stage the stack is the Airflow runtime and its metadata database. Application services
-# are added by the milestones that introduce them.
+# The stack is the Airflow runtime and its metadata database.
 #
 # No Airflow service publishes a port. The Airflow UI is never reachable from outside the Docker
 # network: CoETL's own API is the only user-facing path. Developer access goes through an SSH
-# tunnel or a local-only override file - see DEPLOYMENT.md.
+# tunnel to the internal container, or a local-only override file.
 
 x-airflow-common: &airflow-common
   build:
