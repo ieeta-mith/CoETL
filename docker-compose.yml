@@ -1,0 +1,124 @@
+# CoETL - base Compose stack.
+#
+# At this stage the stack is the Airflow runtime and its metadata database. Application services
+# are added by the milestones that introduce them.
+#
+# No Airflow service publishes a port. The Airflow UI is never reachable from outside the Docker
+# network: CoETL's own API is the only user-facing path. Developer access goes through an SSH
+# tunnel or a local-only override file - see DEPLOYMENT.md.
+
+x-airflow-common: &airflow-common
+  build:
+    context: ./airflow
+  image: coetl-airflow:3.3.1
+  environment: &airflow-common-env
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: ${AIRFLOW__DATABASE__SQL_ALCHEMY_CONN:?required}
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW__CORE__FERNET_KEY:?required}
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+    AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+    AIRFLOW__CORE__DEFAULT_TASK_RETRIES: "1"
+    # Authentication. SimpleAuthManager is the Airflow 3 default; FAB is not installed.
+    # ALL_ADMINS must stay False - True disables authentication entirely.
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: ${AIRFLOW_ADMIN_USERNAME:?required}:admin
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/auth/simple_auth_manager_passwords.json.generated
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "False"
+    # The config endpoint would expose the running configuration, connection strings included.
+    AIRFLOW__API__EXPOSE_CONFIG: "False"
+    AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/logs
+    AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES: "4"
+    AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL: "30"
+    AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "10"
+    AIRFLOW__DAG_PROCESSOR__DAG_FILE_PROCESSOR_TIMEOUT: "50"
+    AIRFLOW__DAG_PROCESSOR__DAGBAG_IMPORT_TIMEOUT: "30"
+  volumes:
+    - airflow-dags:/opt/airflow/dags
+    - airflow-logs:/opt/airflow/logs
+    - airflow-auth:/opt/airflow/auth
+  networks:
+    - coetl-internal
+  restart: unless-stopped
+
+services:
+  # Metadata database for Airflow. Internal only - no published port.
+  airflow-db:
+    image: postgres:17.6-alpine
+    environment:
+      POSTGRES_USER: ${AIRFLOW_DB_USER:?required}
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD:?required}
+      POSTGRES_DB: ${AIRFLOW_DB_NAME:-airflow}
+    volumes:
+      - airflow-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - coetl-internal
+    restart: unless-stopped
+
+  # Verifies configuration, waits for the database, migrates it, seeds auth credentials.
+  airflow-init:
+    <<: *airflow-common
+    environment:
+      <<: *airflow-common-env
+      AIRFLOW_ADMIN_USERNAME: ${AIRFLOW_ADMIN_USERNAME:?required}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?required}
+    entrypoint: ["/bin/bash", "/opt/airflow/init.sh"]
+    volumes:
+      - airflow-dags:/opt/airflow/dags
+      - airflow-logs:/opt/airflow/logs
+      - airflow-auth:/opt/airflow/auth
+      - ./airflow/init.sh:/opt/airflow/init.sh:ro
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+    restart: on-failure
+
+  # REST API v2. Deliberately publishes no port.
+  airflow-apiserver:
+    <<: *airflow-common
+    command: ["api-server"]
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: ["scheduler"]
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "airflow jobs check --job-type SchedulerJob --hostname \"$${HOSTNAME}\""]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+
+  # Airflow 3 parses DAGs in a separate process from the scheduler.
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: ["dag-processor"]
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  airflow-db-data:
+  airflow-dags:
+  airflow-logs:
+  airflow-auth:
+
+networks:
+  coetl-internal:
+    driver: bridge
