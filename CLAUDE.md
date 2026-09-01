@@ -72,9 +72,9 @@ Excluded from scope — never port, audit, or reference:
 - **Don't silently downgrade a dependency** to dodge a breaking change. If an upgrade is
   genuinely painful, say so and propose the tradeoff instead of quietly avoiding it.
 - **Don't apply "suggested improvements"** (bugs/refactors you notice beyond the migration scope)
-  without my explicit go-ahead — note them in the PR description instead, under "Suggested
-  improvements (not applied)". Exception: anything that's actually a production-safety issue
-  (hardcoded secret, open CORS, exposed internal service) is required, not optional.
+  without my explicit go-ahead — raise them with me in conversation, never in the PR description.
+  Exception: anything that's actually a production-safety issue (hardcoded secret, open CORS,
+  exposed internal service) is required, not optional.
 
 ## Git & PR conventions
 
@@ -87,10 +87,19 @@ Excluded from scope — never port, audit, or reference:
   No mention of the migration, the source project, "porting", or which source commits a milestone
   consolidates. That provenance belongs in `MIGRATION_PLAN.md`, not in this repository's commit
   history or its pull requests.
-- **Keep PR descriptions short.** Cover what changed, which dependencies were upgraded and why
-  (link the advisory/CVE), what was tested and what genuinely couldn't be, and anything that needs
-  a decision. No file-by-file tables, no restating context I already have, no narrating work that
-  went as expected.
+- **Keep PR descriptions short, and write them in my voice.** Write as though I wrote it myself —
+  first person, the person who did the work describing it. Cover what changed, which dependencies
+  were upgraded and why (link the advisory/CVE), and what was tested. That is the whole
+  description. No "Needs a decision" section, no "Suggested improvements" section, no
+  file-by-file tables, no restating context I already have, no narrating work that went as
+  expected.
+- **Write each PR from inside its own phase.** Describe the implementation as it stands, as
+  someone who is building this piece and nothing else. Never write from the perspective of
+  someone who has already read the whole plan: no forward references to later milestones, no
+  "no X yet" or "that comes later", no measuring the work against a roadmap the reader is not
+  looking at.
+- Anything that needs a decision from me, and anything you noticed but did not apply, goes in our
+  conversation — not in the PR.
 - Before opening a PR: install deps, run lint/build/tests, fix what a version bump broke. Docker
   is available locally, so "couldn't verify, no environment" is no longer an acceptable answer for
   anything buildable or runnable — build the image, stand the stack up, and say what you saw.
