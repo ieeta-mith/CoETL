@@ -2,7 +2,16 @@
 #
 # Airflow 3.3.1 on Python 3.12. Airflow 2.x reached end of life on 2026-04-22 and receives no
 # further security patches.
-FROM apache/airflow:3.3.1-python3.12
+#
+# Two stages. `runtime` is what the stack runs; `test` adds the test dependencies on top of it.
+# Compose builds the last stage unless a target is named, so every runtime service must ask for
+# `target: runtime` explicitly - otherwise it would ship pytest.
+
+# The set of versions Airflow tests together. Declared once here so the two stages cannot drift
+# onto different constraint sets; re-declared inside each stage, as build args require.
+ARG AIRFLOW_CONSTRAINTS=https://raw.githubusercontent.com/apache/airflow/constraints-3.3.1/constraints-3.12.txt
+
+FROM apache/airflow:3.3.1-python3.12 AS runtime
 
 ENV AIRFLOW_HOME=/opt/airflow \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -19,11 +28,26 @@ RUN mkdir -p /opt/airflow/auth
 
 COPY --chown=airflow:root requirements-airflow.txt /opt/airflow/requirements-airflow.txt
 
-# The constraints file is the set of versions Airflow tests together. Pinning to it, rather than
-# resolving freely, is what makes this build reproducible and keeps the transitive dependencies
-# (werkzeug, jinja2, cryptography, flask, requests) on their patched versions.
+# Pinning to the constraints file, rather than resolving freely, is what makes this build
+# reproducible and keeps the transitive dependencies (werkzeug, jinja2, cryptography, flask,
+# requests) on their patched versions.
+ARG AIRFLOW_CONSTRAINTS
 RUN pip install --no-cache-dir \
-      --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.3.1/constraints-3.12.txt" \
+      --constraint "${AIRFLOW_CONSTRAINTS}" \
       -r /opt/airflow/requirements-airflow.txt
 
 # No DAGs are copied into the image: this is the runtime only, and DAGs are mounted at run time.
+
+
+# Test dependencies, on top of the runtime. Built from `runtime` rather than from the base image
+# so the tests run against exactly the packages the code runs against.
+FROM runtime AS test
+
+COPY --chown=airflow:root requirements-dev.txt /opt/airflow/requirements-dev.txt
+
+# The same constraints file as above, so the packages pytest shares with the runtime (pluggy,
+# packaging) are not resolved onto different versions here than the code uses in production.
+ARG AIRFLOW_CONSTRAINTS
+RUN pip install --no-cache-dir \
+      --constraint "${AIRFLOW_CONSTRAINTS}" \
+      -r /opt/airflow/requirements-dev.txt
