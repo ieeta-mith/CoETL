@@ -1,0 +1,17 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Component modules live under airflow/dags so that Airflow can import them by the same name at
+# run time; tests import them the same way.
+pythonpath = ["airflow/dags"]
+addopts = "-ra --strict-markers --strict-config"
+markers = [
+    "integration: needs a service beyond the Python process (a database, a network peer)",
+]
+
+[tool.coverage.run]
+source = ["airflow/dags/components"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError"]
