@@ -1,0 +1,40 @@
+# CoETL - test runner.
+#
+# Separate from the base stack rather than a profile inside it: this service bind-mounts the
+# working tree, which the deployed stack never does, and it needs neither the metadata database
+# nor a network.
+#
+#   docker compose -f docker-compose.test.yml run --rm tests
+#
+# Arguments are passed straight to pytest:
+#
+#   docker compose -f docker-compose.test.yml run --rm tests tests/test_harness.py -v
+
+services:
+  tests:
+    build:
+      context: ./airflow
+      target: test
+    image: coetl-airflow:3.3.1-test
+    # The Airflow entrypoint prepends `airflow` to any command it does not recognise, which turns
+    # `pytest` into `airflow pytest`. Replacing the entrypoint is what avoids that.
+    entrypoint: ["python", "-m", "pytest"]
+    # The container runs as uid 50000 against a read-only mount of the working tree, so pytest
+    # must not try to write .pytest_cache into it.
+    command: ["-p", "no:cacheprovider"]
+    working_dir: /workspace
+    volumes:
+      - ./pyproject.toml:/workspace/pyproject.toml:ro
+      - ./tests:/workspace/tests:ro
+      - ./airflow/dags:/workspace/airflow/dags:ro
+    environment:
+      # Airflow writes airflow.cfg into AIRFLOW_HOME on first import. Somewhere disposable, so a
+      # test run leaves nothing behind and never picks up a previous run's config.
+      AIRFLOW_HOME: /tmp/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      # Coverage is opt-in (`--cov`), and its data file cannot live beside the source
+      # because /workspace is mounted read-only.
+      COVERAGE_FILE: /tmp/.coverage
+    # Nothing here talks to a database or a network peer. Enforcing that is what keeps the suite
+    # from quietly growing a dependency on a running stack.
+    network_mode: none
