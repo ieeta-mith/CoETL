@@ -26,6 +26,14 @@ x-airflow-common: &airflow-common
     AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: ${AIRFLOW_ADMIN_USERNAME:?required}:admin
     AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/auth/simple_auth_manager_passwords.json.generated
     AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "False"
+    # Signs the tokens the API server issues, and the ones task workers present back to it.
+    # Every container has to sign with the same secret: left unset, each generates its own and
+    # the API server rejects tokens minted by the scheduler.
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:?required}
+    # Task workers call back into the API server's execution endpoint. The default is derived
+    # from the API server's own base URL and lands on localhost, which resolves to the wrong
+    # container - and to nothing at all in the scheduler, where LocalExecutor runs the tasks.
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
     # The config endpoint would expose the running configuration, connection strings included.
     AIRFLOW__API__EXPOSE_CONFIG: "False"
     AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/logs
