@@ -1,0 +1,107 @@
+"""Configuration is read from the environment, with no credential or origin defaulted."""
+
+from __future__ import annotations
+
+import pytest
+
+from api.config import ConfigError, Settings, load_settings, parse_origins
+
+REQUIRED = {
+    "AIRFLOW_API_URL": "http://airflow-apiserver:8080",
+    "AIRFLOW_ADMIN_USERNAME": "coetl-service",
+    "AIRFLOW_ADMIN_PASSWORD": "a-password",
+}
+
+
+@pytest.fixture
+def env(monkeypatch):
+    """A populated environment, with every optional name cleared."""
+    for name, value in REQUIRED.items():
+        monkeypatch.setenv(name, value)
+    for name in ("DAG_OUTPUT_DIR", "CORS_ALLOWED_ORIGINS", "LOG_LEVEL"):
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+def test_required_values_are_read(env):
+    settings = load_settings()
+    assert settings.airflow_api_url == "http://airflow-apiserver:8080"
+    assert settings.airflow_username == "coetl-service"
+    assert settings.airflow_password == "a-password"
+
+
+@pytest.mark.parametrize("missing", sorted(REQUIRED))
+def test_a_missing_required_value_is_an_error(env, missing):
+    """No fallback: the process refuses to start and names what it is missing."""
+    env.delenv(missing)
+    with pytest.raises(ConfigError, match=missing):
+        load_settings()
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_blank_required_value_is_an_error(env, blank):
+    env.setenv("AIRFLOW_ADMIN_PASSWORD", blank)
+    with pytest.raises(ConfigError, match="AIRFLOW_ADMIN_PASSWORD"):
+        load_settings()
+
+
+def test_airflow_urls_are_derived(env):
+    """The token endpoint sits beside the versioned API, not inside it."""
+    settings = load_settings()
+    assert settings.airflow_api_base == "http://airflow-apiserver:8080/api/v2"
+    assert settings.airflow_token_url == "http://airflow-apiserver:8080/auth/token"
+
+
+def test_a_trailing_slash_does_not_double_up(env):
+    env.setenv("AIRFLOW_API_URL", "http://airflow-apiserver:8080/")
+    assert load_settings().airflow_api_base == "http://airflow-apiserver:8080/api/v2"
+
+
+def test_the_password_is_not_in_the_repr(env):
+    """A settings object reaching a log line must not take the credential with it."""
+    settings = load_settings()
+    assert "a-password" not in repr(settings)
+
+
+def test_optional_values_fall_back(env):
+    settings = load_settings()
+    assert settings.dag_output_dir == "/opt/airflow/dags"
+    assert settings.log_level == "INFO"
+
+
+def test_cors_defaults_to_denying_every_origin(env):
+    """Absent configuration is the closed end of the range, not the open one."""
+    assert load_settings().cors_allowed_origins == ()
+
+
+def test_origins_are_parsed_and_deduplicated():
+    parsed = parse_origins("https://coetl.example, http://localhost:3000 ,https://coetl.example/")
+    assert parsed == ("https://coetl.example", "http://localhost:3000")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "*",
+        "https://*.example.com",
+        "https://.*\\.app\\.github\\.dev",
+        "https://coetl.example/app",
+        "coetl.example",
+        "ftp://coetl.example",
+    ],
+)
+def test_a_pattern_is_not_an_allow_list(value):
+    """Wildcards, regexes and paths are configuration mistakes, not origins."""
+    with pytest.raises(ConfigError):
+        parse_origins(value)
+
+
+def test_settings_can_be_built_directly():
+    """Constructing settings in a test needs no environment at all."""
+    settings = Settings(
+        airflow_api_url="http://airflow:8080",
+        airflow_username="user",
+        airflow_password="secret",
+    )
+    assert settings.cors_allowed_origins == ()
+    assert "secret" not in repr(settings)
