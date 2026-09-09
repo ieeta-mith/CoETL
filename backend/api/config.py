@@ -1,0 +1,113 @@
+"""Application configuration, read from the environment.
+
+Every value comes from the environment. Nothing here carries a default credential, a default
+host, or a default origin: a missing required variable raises at startup with the name that is
+missing, rather than falling back to something that appears to work.
+
+`.env` is loaded without overriding variables that are already set, so a value injected by the
+container runtime always wins over a file left in the working directory.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from functools import lru_cache
+from urllib.parse import urlparse
+
+from dotenv import load_dotenv
+
+load_dotenv(override=False)
+
+# Where generated DAG files are written. The Airflow scheduler reads this same directory through
+# a shared volume.
+DEFAULT_DAG_OUTPUT_DIR = "/opt/airflow/dags"
+
+
+class ConfigError(RuntimeError):
+    """A required setting is missing or malformed."""
+
+
+def _required(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    if not value:
+        raise ConfigError(f"{name} is required and has no default; set it in the environment")
+    return value
+
+
+def _optional(name: str, default: str) -> str:
+    value = os.getenv(name, "").strip()
+    return value or default
+
+
+def parse_origins(raw: str) -> tuple[str, ...]:
+    """Parse a comma-separated CORS allow-list.
+
+    An allow-list only: a wildcard is rejected rather than accepted, and every entry must be a
+    bare scheme://host[:port] origin. A pattern, a regex or a trailing path is a configuration
+    mistake that would otherwise widen the allow-list silently.
+    """
+    origins = []
+    for entry in raw.split(","):
+        origin = entry.strip()
+        if not origin:
+            continue
+        if origin == "*" or "*" in origin:
+            raise ConfigError(
+                "CORS_ALLOWED_ORIGINS must list exact origins; wildcards are not accepted"
+            )
+        parsed = urlparse(origin)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ConfigError(f"CORS_ALLOWED_ORIGINS entry {origin!r} is not a scheme://host origin")
+        # A bare trailing slash is the same origin written differently; anything more is a URL
+        # rather than an origin, and would never match what a browser sends.
+        if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+            raise ConfigError(f"CORS_ALLOWED_ORIGINS entry {origin!r} must not contain a path")
+        origins.append(origin.rstrip("/"))
+    return tuple(dict.fromkeys(origins))
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Resolved settings for one process."""
+
+    airflow_api_url: str
+    airflow_username: str
+    airflow_password: str = field(repr=False)
+    dag_output_dir: str = DEFAULT_DAG_OUTPUT_DIR
+    cors_allowed_origins: tuple[str, ...] = ()
+    log_level: str = "INFO"
+
+    @property
+    def airflow_api_base(self) -> str:
+        """Base URL of the Airflow REST API v2."""
+        return f"{self.airflow_api_url}/api/v2"
+
+    @property
+    def airflow_token_url(self) -> str:
+        """Token endpoint. It sits outside the versioned API, alongside it rather than under it."""
+        return f"{self.airflow_api_url}/auth/token"
+
+
+def load_settings() -> Settings:
+    """Build settings from the current environment.
+
+    The password is read here and never logged: `Settings` excludes it from its repr, so an
+    accidental log line of the settings object cannot print it.
+    """
+    return Settings(
+        airflow_api_url=_required("AIRFLOW_API_URL").rstrip("/"),
+        airflow_username=_required("AIRFLOW_ADMIN_USERNAME"),
+        airflow_password=_required("AIRFLOW_ADMIN_PASSWORD"),
+        dag_output_dir=_optional("DAG_OUTPUT_DIR", DEFAULT_DAG_OUTPUT_DIR),
+        # Absent means no cross-origin request is allowed, which is the safe end of the range.
+        # Widening it is a deliberate act of configuration.
+        cors_allowed_origins=parse_origins(os.getenv("CORS_ALLOWED_ORIGINS", "")),
+        log_level=_optional("LOG_LEVEL", "INFO").upper(),
+    )
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Settings for this process, resolved once."""
+    return load_settings()

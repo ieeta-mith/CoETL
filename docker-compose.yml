@@ -1,10 +1,13 @@
 # CoETL - base Compose stack.
 #
-# The stack is the Airflow runtime and its metadata database.
+# The stack is the CoETL API, the Airflow runtime and Airflow's metadata database.
 #
 # No Airflow service publishes a port. The Airflow UI is never reachable from outside the Docker
 # network: CoETL's own API is the only user-facing path. Developer access goes through an SSH
 # tunnel to the internal container, or a local-only override file.
+#
+# The API is the one service that is reachable, and it binds to the loopback interface unless
+# told otherwise, so it is reached through a reverse proxy rather than directly.
 
 x-airflow-common: &airflow-common
   build:
@@ -122,6 +125,45 @@ services:
     depends_on:
       airflow-init:
         condition: service_completed_successfully
+
+  # The only user-facing service. Bound to loopback by default: the host, port and the origins it
+  # accepts are configuration, so no domain or proxy choice is baked in here.
+  coetl-api:
+    build:
+      context: ./backend
+      # Named explicitly: the Dockerfile's last stage is the test stage, and Compose would build
+      # that by default, putting pytest into the running service.
+      target: runtime
+    image: coetl-api:0.1.0
+    environment:
+      AIRFLOW_API_URL: ${AIRFLOW_API_URL:?required}
+      AIRFLOW_ADMIN_USERNAME: ${AIRFLOW_ADMIN_USERNAME:?required}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?required}
+      # Empty allows no cross-origin request at all, which is where this starts.
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      DAG_OUTPUT_DIR: /opt/airflow/dags
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "${API_BIND_HOST:-127.0.0.1}:${API_PORT:-8000}:8000"
+    volumes:
+      # Generated DAG files land where the DAG processor reads them.
+      - airflow-dags:/opt/airflow/dags
+    depends_on:
+      airflow-apiserver:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    networks:
+      - coetl-internal
+    restart: unless-stopped
 
 volumes:
   airflow-db-data:
