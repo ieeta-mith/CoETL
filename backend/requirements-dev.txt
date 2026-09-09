@@ -1,0 +1,6 @@
+# Test dependencies for the API. Installed only into the `test` build stage.
+#
+# Same versions as the Airflow image's test stage, so a failure means the code changed rather
+# than the runner.
+pytest==9.1.1
+pytest-cov==7.1.0
