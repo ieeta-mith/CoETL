@@ -1,0 +1,323 @@
+"""The Airflow REST API v2 client, against a mocked Airflow.
+
+Every request is served by an `httpx.MockTransport`, so the suite asserts the exact requests the
+client makes -- which matters most where v2 differs from the API this client replaced: a bearer
+token instead of Basic auth, `logical_date` instead of `execution_date`, and a trigger body that
+is required rather than empty.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from api.utils.airflow_api import AirflowAPIError, AirflowClient
+
+API_BASE = "http://airflow-apiserver:8080/api/v2"
+TOKEN_URL = "http://airflow-apiserver:8080/auth/token"
+TOKEN = "a.jwt.token"
+
+
+class FakeAirflow:
+    """Records requests and answers them from a queue of responses per path."""
+
+    def __init__(self, routes: dict[str, list[httpx.Response]]):
+        self.routes = routes
+        self.requests: list[httpx.Request] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        key = f"{request.method} {request.url.path}"
+        queued = self.routes.get(key)
+        if not queued:
+            return httpx.Response(404, json={"detail": f"no route for {key}"})
+        # The last response for a path repeats, so a test only lists the states it cares about.
+        return queued.pop(0) if len(queued) > 1 else queued[0]
+
+    @property
+    def paths(self) -> list[str]:
+        return [f"{r.method} {r.url.path}" for r in self.requests]
+
+
+def build(routes, **kwargs) -> tuple[AirflowClient, FakeAirflow]:
+    airflow = FakeAirflow({"POST /auth/token": [httpx.Response(201, json={"access_token": TOKEN})], **routes})
+    client = AirflowClient(
+        API_BASE,
+        TOKEN_URL,
+        "coetl-service",
+        "a-password",
+        transport=httpx.MockTransport(airflow.handler),
+        **kwargs,
+    )
+    return client, airflow
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+async def with_client(client, coro):
+    try:
+        return await coro
+    finally:
+        await client.aclose()
+
+
+def call(client, coro):
+    return run(with_client(client, coro))
+
+
+# --- authentication ------------------------------------------------------------------------
+
+
+def test_credentials_are_exchanged_for_a_bearer_token():
+    client, airflow = build({"GET /api/v2/dags/w": [httpx.Response(200, json={"dag_id": "w"})]})
+    call(client, client.get_dag("w"))
+
+    token_request = airflow.requests[0]
+    assert token_request.url == TOKEN_URL
+    assert json.loads(token_request.content) == {
+        "username": "coetl-service",
+        "password": "a-password",
+    }
+    assert airflow.requests[1].headers["Authorization"] == f"Bearer {TOKEN}"
+
+
+def test_the_token_is_fetched_once_and_reused():
+    client, airflow = build({"GET /api/v2/dags/w": [httpx.Response(200, json={"dag_id": "w"})]})
+
+    async def two_calls():
+        await client.get_dag("w")
+        await client.get_dag("w")
+
+    call(client, two_calls())
+    assert airflow.paths.count("POST /auth/token") == 1
+
+
+def test_a_rejected_token_is_replaced_and_the_call_retried():
+    """An expired token costs one retry rather than a failed request."""
+    client, airflow = build(
+        {
+            "GET /api/v2/dags/w": [
+                httpx.Response(401, json={"detail": "expired"}),
+                httpx.Response(200, json={"dag_id": "w"}),
+            ]
+        }
+    )
+    assert call(client, client.get_dag("w")) == {"dag_id": "w"}
+    assert airflow.paths.count("POST /auth/token") == 2
+
+
+def test_a_token_that_is_still_rejected_is_an_error():
+    client, _ = build({"GET /api/v2/dags/w": [httpx.Response(401, json={"detail": "nope"})]})
+    with pytest.raises(AirflowAPIError) as raised:
+        call(client, client.get_dag("w"))
+    assert raised.value.status_code == 502
+
+
+def test_bad_service_credentials_are_an_error():
+    airflow = FakeAirflow({"POST /auth/token": [httpx.Response(401, json={"detail": "bad"})]})
+    client = AirflowClient(
+        API_BASE, TOKEN_URL, "u", "p", transport=httpx.MockTransport(airflow.handler)
+    )
+    with pytest.raises(AirflowAPIError):
+        call(client, client.get_dag("w"))
+
+
+def test_a_token_response_without_a_token_is_an_error():
+    airflow = FakeAirflow({"POST /auth/token": [httpx.Response(201, json={})]})
+    client = AirflowClient(
+        API_BASE, TOKEN_URL, "u", "p", transport=httpx.MockTransport(airflow.handler)
+    )
+    with pytest.raises(AirflowAPIError):
+        call(client, client.get_dag("w"))
+
+
+# --- triggering ----------------------------------------------------------------------------
+
+
+def test_a_run_is_triggered_with_an_explicit_null_logical_date():
+    """v2 requires the field; sending it as null is what marks the run as manually triggered."""
+    client, airflow = build(
+        {
+            "POST /api/v2/dags/w/dagRuns": [
+                httpx.Response(200, json={"dag_run_id": "manual__1", "state": "queued"})
+            ]
+        }
+    )
+    result = call(client, client.trigger_dag_run("w"))
+
+    body = json.loads(airflow.requests[-1].content)
+    assert body == {"logical_date": None}
+    assert result["dag_run_id"] == "manual__1"
+
+
+def test_a_triggered_run_can_carry_configuration():
+    client, airflow = build(
+        {"POST /api/v2/dags/w/dagRuns": [httpx.Response(200, json={"dag_run_id": "r"})]}
+    )
+    call(client, client.trigger_dag_run("w", conf={"limit": 5}, run_id="chosen"))
+    assert json.loads(airflow.requests[-1].content) == {
+        "logical_date": None,
+        "conf": {"limit": 5},
+        "dag_run_id": "chosen",
+    }
+
+
+def test_triggering_a_conflicting_run_reports_the_conflict():
+    client, _ = build(
+        {"POST /api/v2/dags/w/dagRuns": [httpx.Response(409, json={"detail": "already exists"})]}
+    )
+    with pytest.raises(AirflowAPIError) as raised:
+        call(client, client.trigger_dag_run("w"))
+    assert raised.value.status_code == 409
+
+
+# --- waiting -------------------------------------------------------------------------------
+
+
+def test_waiting_for_a_dag_polls_until_it_is_registered():
+    """A DAG file exists before Airflow has parsed it, so triggering it straight away races."""
+    client, airflow = build(
+        {
+            "GET /api/v2/dags/w": [
+                httpx.Response(404, json={"detail": "not found"}),
+                httpx.Response(404, json={"detail": "not found"}),
+                httpx.Response(200, json={"dag_id": "w"}),
+            ]
+        }
+    )
+    assert call(client, client.wait_for_dag("w", timeout=5, interval=0)) is True
+    assert airflow.paths.count("GET /api/v2/dags/w") == 3
+
+
+def test_waiting_for_a_dag_gives_up():
+    client, _ = build({"GET /api/v2/dags/w": [httpx.Response(404, json={"detail": "no"})]})
+    with pytest.raises(AirflowAPIError) as raised:
+        call(client, client.wait_for_dag("w", timeout=0, interval=0))
+    assert raised.value.status_code == 504
+
+
+def test_waiting_for_a_run_returns_the_state_it_finished_in():
+    client, _ = build(
+        {
+            "GET /api/v2/dags/w/dagRuns/r": [
+                httpx.Response(200, json={"state": "running"}),
+                httpx.Response(200, json={"state": "success"}),
+            ]
+        }
+    )
+    assert call(client, client.wait_for_dag_run("w", "r", timeout=5, interval=0)) == "success"
+
+
+def test_waiting_for_a_run_hands_back_the_state_it_reached():
+    """A run that outlasts the wait is reported as still running, not as a failure."""
+    client, _ = build(
+        {"GET /api/v2/dags/w/dagRuns/r": [httpx.Response(200, json={"state": "running"})]}
+    )
+    assert call(client, client.wait_for_dag_run("w", "r", timeout=0, interval=0)) == "running"
+
+
+# --- reading -------------------------------------------------------------------------------
+
+
+def test_runs_are_ordered_by_logical_date():
+    """v1's `execution_date` is gone; ordering by it would be rejected."""
+    client, airflow = build(
+        {
+            "GET /api/v2/dags/w/dagRuns": [
+                httpx.Response(200, json={"dag_runs": [{"dag_run_id": "r"}], "total_entries": 1})
+            ]
+        }
+    )
+    runs = call(client, client.get_dag_runs("w", limit=5))
+
+    assert runs == [{"dag_run_id": "r"}]
+    params = airflow.requests[-1].url.params
+    assert params["order_by"] == "-logical_date"
+    assert params["limit"] == "5"
+
+
+def test_task_instances_are_unwrapped():
+    client, _ = build(
+        {
+            "GET /api/v2/dags/w/dagRuns/r/taskInstances": [
+                httpx.Response(200, json={"task_instances": [{"task_id": "clean"}]})
+            ]
+        }
+    )
+    assert call(client, client.get_task_instances("w", "r")) == [{"task_id": "clean"}]
+
+
+def test_xcom_entries_are_returned_with_their_values():
+    """The collection endpoint returns keys only, so each value is fetched by key."""
+    base = "/api/v2/dags/w/dagRuns/r/taskInstances/clean/xcomEntries"
+    client, airflow = build(
+        {
+            f"GET {base}": [
+                httpx.Response(200, json={"xcom_entries": [{"key": "return_value"}], "total_entries": 1})
+            ],
+            f"GET {base}/return_value": [
+                httpx.Response(200, json={"key": "return_value", "value": [{"id": 1}]})
+            ],
+        }
+    )
+    entries = call(client, client.get_task_xcom_entries("w", "r", "clean"))
+    assert entries == [{"key": "return_value", "value": [{"id": 1}]}]
+    assert f"GET {base}/return_value" in airflow.paths
+
+
+def test_a_task_with_no_xcoms_is_not_an_error():
+    base = "/api/v2/dags/w/dagRuns/r/taskInstances/clean/xcomEntries"
+    client, _ = build({f"GET {base}": [httpx.Response(404, json={"detail": "not found"})]})
+    assert call(client, client.get_task_xcom_entries("w", "r", "clean")) == []
+
+
+def test_an_unreadable_xcom_value_leaves_the_entry_in_place():
+    base = "/api/v2/dags/w/dagRuns/r/taskInstances/clean/xcomEntries"
+    client, _ = build(
+        {
+            f"GET {base}": [httpx.Response(200, json={"xcom_entries": [{"key": "big"}]})],
+            f"GET {base}/big": [httpx.Response(500, json={"detail": "too large"})],
+        }
+    )
+    assert call(client, client.get_task_xcom_entries("w", "r", "clean")) == [
+        {"key": "big", "value": None}
+    ]
+
+
+# --- failures ------------------------------------------------------------------------------
+
+
+def test_an_unreachable_airflow_is_reported_as_unavailable():
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    client = AirflowClient(
+        API_BASE, TOKEN_URL, "u", "p", transport=httpx.MockTransport(refuse)
+    )
+    with pytest.raises(AirflowAPIError) as raised:
+        call(client, client.get_dag("w"))
+    assert raised.value.status_code == 503
+
+
+def test_an_airflow_error_does_not_reach_the_caller():
+    """Airflow's own message names internal hosts and configuration; it stays in the log."""
+    client, _ = build(
+        {
+            "GET /api/v2/dags/w": [
+                httpx.Response(
+                    500,
+                    json={"detail": "psycopg2 could not connect to airflow-db:5432 as airflow"},
+                )
+            ]
+        }
+    )
+    with pytest.raises(AirflowAPIError) as raised:
+        call(client, client.get_dag("w"))
+    assert raised.value.status_code == 502
+    assert "airflow-db" not in str(raised.value)
+    assert "psycopg2" not in str(raised.value)

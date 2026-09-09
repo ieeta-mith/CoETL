@@ -1,15 +1,16 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Component modules live under airflow/dags so that Airflow can import them by the same name at
-# run time; tests import them the same way.
-pythonpath = ["airflow/dags"]
+# run time; tests import them the same way. `backend` puts the API package on the path under the
+# name it is deployed with, so a test imports `api.…` exactly as the service does.
+pythonpath = ["airflow/dags", "backend"]
 addopts = "-ra --strict-markers --strict-config"
 markers = [
     "integration: needs a service beyond the Python process (a database, a network peer)",
 ]
 
 [tool.coverage.run]
-source = ["airflow/dags/components"]
+source = ["airflow/dags/components", "backend/api"]
 branch = true
 
 [tool.coverage.report]

@@ -1,10 +1,14 @@
-# CoETL - test runner.
+# CoETL - test runners.
 #
-# Separate from the base stack rather than a profile inside it: this service bind-mounts the
-# working tree, which the deployed stack never does, and it needs neither the metadata database
-# nor a network.
+# Separate from the base stack rather than a profile inside it: these services bind-mount the
+# working tree, which the deployed stack never does, and they need neither a database nor a
+# network.
 #
-#   docker compose -f docker-compose.test.yml run --rm tests
+# Two runners, because the code under test runs in two different images and each suite belongs
+# with the dependency set its code actually ships with:
+#
+#   docker compose -f docker-compose.test.yml run --rm tests          # components and DAGs
+#   docker compose -f docker-compose.test.yml run --rm backend-tests  # the API
 #
 # Arguments are passed straight to pytest:
 #
@@ -20,13 +24,17 @@ services:
     # `pytest` into `airflow pytest`. Replacing the entrypoint is what avoids that.
     entrypoint: ["python", "-m", "pytest"]
     # The container runs as uid 50000 against a read-only mount of the working tree, so pytest
-    # must not try to write .pytest_cache into it.
-    command: ["-p", "no:cacheprovider"]
+    # must not try to write .pytest_cache into it. tests/backend belongs to the other runner:
+    # it needs the API's own dependency versions, which this image does not carry.
+    command: ["-p", "no:cacheprovider", "--ignore=tests/backend"]
     working_dir: /workspace
     volumes:
       - ./pyproject.toml:/workspace/pyproject.toml:ro
       - ./tests:/workspace/tests:ro
       - ./airflow/dags:/workspace/airflow/dags:ro
+      # The DAG compiler is stdlib-only and lives with the API, but what it emits is only really
+      # verified by Airflow parsing it, which can only happen in this image.
+      - ./backend:/workspace/backend:ro
     environment:
       # Airflow writes airflow.cfg into AIRFLOW_HOME on first import. Somewhere disposable, so a
       # test run leaves nothing behind and never picks up a previous run's config.
@@ -37,4 +45,21 @@ services:
       COVERAGE_FILE: /tmp/.coverage
     # Nothing here talks to a database or a network peer. Enforcing that is what keeps the suite
     # from quietly growing a dependency on a running stack.
+    network_mode: none
+
+  backend-tests:
+    build:
+      context: ./backend
+      target: test
+    image: coetl-api:0.1.0-test
+    entrypoint: ["python", "-m", "pytest"]
+    # Same reason as above: the working tree is mounted read-only, so no cache is written into it.
+    command: ["-p", "no:cacheprovider", "tests/backend"]
+    working_dir: /workspace
+    volumes:
+      - ./pyproject.toml:/workspace/pyproject.toml:ro
+      - ./tests:/workspace/tests:ro
+      - ./backend:/workspace/backend:ro
+    environment:
+      COVERAGE_FILE: /tmp/.coverage
     network_mode: none
