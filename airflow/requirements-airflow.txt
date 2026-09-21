@@ -41,6 +41,8 @@ chardet
 # --- Loading components --------------------------------------------------------------------
 # Not in the constraints file. 0.7.x uses the cramjam backend, so no system libsnappy is needed.
 python-snappy==0.7.3
+# xlsx export (file_export.py). In the constraints file.
+openpyxl
 
 # --- Analysis components: plotting ----------------------------------------------------------
 # Not in the constraints file; pinned here so builds are reproducible.
