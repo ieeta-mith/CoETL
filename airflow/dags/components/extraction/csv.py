@@ -18,9 +18,12 @@ from components.utils.resolve_file import resolve_input_file
 FALLBACK_ENCODINGS = ("ISO-8859-1", "latin1", "cp1252")
 
 
-@task
-def csv(filename: str, file_separation: str = ",", user_id: Optional[str] = None) -> Dict[str, object]:
-    """Read a CSV file into row-oriented records, tolerant of its character encoding."""
+def read_csv_file(filename: str, file_separation: str = ",", user_id: Optional[str] = None) -> Dict[str, object]:
+    """Read a CSV file into row-oriented records, tolerant of its character encoding.
+
+    Separate from the component below so that other components can read a CSV without going
+    through the task decorator.
+    """
     file_path = resolve_input_file(filename, user_id)
 
     with open(file_path, "rb") as handle:
@@ -48,3 +51,9 @@ def csv(filename: str, file_separation: str = ",", user_id: Optional[str] = None
         return {"data": to_records(frame), "filename": filename.split("/")[-1]}
 
     raise ValueError(f"Unable to read CSV file with any of the attempted encodings: {encodings_to_try}")
+
+
+@task
+def csv(filename: str, file_separation: str = ",", user_id: Optional[str] = None) -> Dict[str, object]:
+    """Read a CSV file into row-oriented records, tolerant of its character encoding."""
+    return read_csv_file(filename, file_separation, user_id)

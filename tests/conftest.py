@@ -95,3 +95,88 @@ def xml_file(tmp_path: Path, sample_rows) -> Path:
     path = tmp_path / "sample.xml"
     path.write_text(f"<?xml version='1.0' encoding='utf-8'?><rows>{rows}</rows>", encoding="utf-8")
     return path
+
+
+# --- Cohort fixtures ---------------------------------------------------------------------------
+#
+# Shaped the way the harmonization components expect: a wide export with a column per measurement,
+# the same data in key-value form, and a mapping table that resolves both the variable names and
+# the coded values. The concept ids are the real ones from `sah_constants`, because several rules
+# key off them - an invented id would take a rule down a path it would never take in production.
+
+
+@pytest.fixture
+def cohort_wide_rows() -> list[dict[str, object]]:
+    """A small wide-form cohort export: one row per patient visit."""
+    return [
+        {
+            "Patient ID": "P1",
+            "Date of neuropsychological testing": "2019-03-04",
+            "Age": "72",
+            "Sex": "1",
+            "Trail Making Test A": "48",
+        },
+        {
+            "Patient ID": "P2",
+            "Date of neuropsychological testing": "2019-05-20",
+            "Age": "65",
+            "Sex": "0",
+            "Trail Making Test A": "39",
+        },
+    ]
+
+
+@pytest.fixture
+def cohort_key_value_rows() -> list[dict[str, object]]:
+    """A cohort in key-value form, as `to_key_value` leaves it and `harmonize` expects it."""
+    return [
+        {"Patient ID": "P1", "Date of neuropsychological testing": "2019-03-04", "Variable": "Age", "Measure": "72"},
+        {"Patient ID": "P1", "Date of neuropsychological testing": "2019-03-04", "Variable": "Sex", "Measure": "1"},
+        {"Patient ID": "P1", "Date of neuropsychological testing": "2019-03-04", "Variable": "Years of education", "Measure": "16"},
+        {"Patient ID": "P1", "Date of neuropsychological testing": "2019-03-04", "Variable": "Trail Making Test A", "Measure": "48"},
+        {"Patient ID": "P1", "Date of neuropsychological testing": "2019-03-04", "Variable": "Notes", "Measure": "seen in clinic"},
+        {"Patient ID": "P2", "Date of neuropsychological testing": "2019-05-20", "Variable": "Age", "Measure": "65"},
+        {"Patient ID": "P2", "Date of neuropsychological testing": "2019-05-20", "Variable": "Sex", "Measure": "0"},
+    ]
+
+
+@pytest.fixture
+def cohort_mapping_rows() -> list[dict[str, object]]:
+    """A mapping table covering both files below, in the four columns the components read.
+
+    Rows whose ``sourceCode`` names a file map that file's variable names onto concepts. Rows
+    whose ``sourceCode`` names a variable instead map that variable's coded values - which is how
+    ``Sex = 1`` becomes a gender concept rather than the number one.
+    """
+    return [
+        # Variable names in the key-value cohort file.
+        {"sourceCode": "cohort.csv", "sourceName": "Age", "targetConceptId": "2000000488", "targetConceptName": "age", "targetDomainId": "Observation"},
+        {"sourceCode": "cohort.csv", "sourceName": "Sex", "targetConceptId": "2000000609", "targetConceptName": "sex", "targetDomainId": "Observation"},
+        {"sourceCode": "cohort.csv", "sourceName": "Years of education", "targetConceptId": "2000000554", "targetConceptName": "education", "targetDomainId": "Observation"},
+        {"sourceCode": "cohort.csv", "sourceName": "Trail Making Test A", "targetConceptId": "2000000210", "targetConceptName": "tmta", "targetDomainId": "Observation"},
+        # Deliberately not mapped: rows carrying it are dropped rather than passed through.
+        {"sourceCode": "cohort.csv", "sourceName": "Notes", "targetConceptId": "0", "targetConceptName": "notes", "targetDomainId": "Observation"},
+        # Coded values.
+        {"sourceCode": "Sex", "sourceName": "1", "targetConceptId": "8507", "targetConceptName": "male", "targetDomainId": "Observation"},
+        {"sourceCode": "Sex", "sourceName": "0", "targetConceptId": "8532", "targetConceptName": "female", "targetDomainId": "Observation"},
+        # Where each column of the patient file goes in the person table.
+        {"sourceCode": "patients.csv", "sourceName": "Patient ID", "targetConceptId": "", "targetConceptName": "person_id", "targetDomainId": "Person"},
+        {"sourceCode": "patients.csv", "sourceName": "Patient ID", "targetConceptId": "", "targetConceptName": "person_source_value", "targetDomainId": "Person"},
+        {"sourceCode": "patients.csv", "sourceName": "Sex", "targetConceptId": "", "targetConceptName": "gender_concept_id", "targetDomainId": "Person"},
+        {"sourceCode": "patients.csv", "sourceName": "Birth date", "targetConceptId": "", "targetConceptName": "birth_datetime", "targetDomainId": "Person"},
+        {"sourceCode": "patients.csv", "sourceName": "Birth date", "targetConceptId": "", "targetConceptName": "year_of_birth", "targetDomainId": "Person"},
+        {"sourceCode": "patients.csv", "sourceName": "Birth date", "targetConceptId": "", "targetConceptName": "month_of_birth", "targetDomainId": "Person"},
+        {"sourceCode": "patients.csv", "sourceName": "Birth date", "targetConceptId": "", "targetConceptName": "day_of_birth", "targetDomainId": "Person"},
+        # And which columns of a harmonized file identify an observation.
+        {"sourceCode": "observations.csv", "sourceName": "Patient ID", "targetConceptId": "", "targetConceptName": "person_id", "targetDomainId": "Observation"},
+        {"sourceCode": "observations.csv", "sourceName": "Date", "targetConceptId": "", "targetConceptName": "observation_date", "targetDomainId": "Observation"},
+    ]
+
+
+@pytest.fixture
+def cohort_person_rows() -> list[dict[str, object]]:
+    """A patient file, as the person half of a migration reads it."""
+    return [
+        {"Patient ID": "P1", "Sex": "1", "Birth date": "1947-02-11"},
+        {"Patient ID": "P2", "Sex": "0", "Birth date": "1954-08-30"},
+    ]
