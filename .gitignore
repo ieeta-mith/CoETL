@@ -213,8 +213,13 @@ airflow/plugins/__pycache__/
 # Supabase runtime state (generated, never committed)
 # ---------------------------------------------------------------------------
 supabase/volumes/db/data/
-supabase/volumes/storage/
 supabase/volumes/logs/
+# The storage and snippets directories hold runtime state, but have to exist for the containers
+# that mount them to start without creating them as root.
+supabase/volumes/storage/*
+!supabase/volumes/storage/.gitkeep
+supabase/volumes/snippets/*
+!supabase/volumes/snippets/.gitkeep
 
 # ---------------------------------------------------------------------------
 # Local overrides and uploaded data
