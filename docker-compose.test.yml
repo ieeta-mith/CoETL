@@ -35,6 +35,10 @@ services:
       # The DAG compiler is stdlib-only and lives with the API, but what it emits is only really
       # verified by Airflow parsing it, which can only happen in this image.
       - ./backend:/workspace/backend:ro
+      # The Supabase stack's exposure is asserted from its Compose file against the environment
+      # reference, so both are readable here.
+      - ./supabase:/workspace/supabase:ro
+      - ./.env.example:/workspace/.env.example:ro
     environment:
       # Airflow writes airflow.cfg into AIRFLOW_HOME on first import. Somewhere disposable, so a
       # test run leaves nothing behind and never picks up a previous run's config.
