@@ -11,6 +11,8 @@ import pandas as pd
 from airflow.sdk import task
 from sqlalchemy import create_engine
 
+from components.utils.paths import resolve_within
+
 SHARED_DATA_DIR = "/shared_data/"
 
 
@@ -67,8 +69,8 @@ def _load_to_database(
 
 def _load_to_file(frame: pd.DataFrame, destination: str, load_mode: str, data: Dict[str, object]) -> Dict[str, object]:
     """Load a frame to a single file, appending or overwriting depending on ``load_mode``."""
-    file_path = destination if destination.startswith("/") else os.path.join(SHARED_DATA_DIR, destination)
-    os.makedirs(os.path.dirname(file_path) or SHARED_DATA_DIR, exist_ok=True)
+    file_path = resolve_within(SHARED_DATA_DIR, destination)
+    os.makedirs(os.path.dirname(file_path), exist_ok=True)
 
     file_exists = os.path.exists(file_path)
     append = load_mode == "append" and file_exists
@@ -106,6 +108,7 @@ def _load_to_file(frame: pd.DataFrame, destination: str, load_mode: str, data: D
 
 def _load_to_directory(frame: pd.DataFrame, destination: str, batch_size: int, load_mode: str, data: Dict[str, object]) -> Dict[str, object]:
     """Load a frame to a directory as a series of batch CSV files."""
+    destination = resolve_within(SHARED_DATA_DIR, destination)
     os.makedirs(destination, exist_ok=True)
     base_filename = data.get("filename", "batch_load_data").split(".")[0]
 
@@ -155,6 +158,6 @@ def batch_load(
         return _load_to_database(frame, destination, load_mode, batch_size, parallel_workers, data)
     if destination.endswith((".csv", ".json", ".parquet")):
         return _load_to_file(frame, destination, load_mode, data)
-    if os.path.isdir(destination) or destination.startswith("/"):
+    if destination.startswith("/") or os.path.isdir(os.path.join(SHARED_DATA_DIR, destination)):
         return _load_to_directory(frame, destination, batch_size, load_mode, data)
     raise ValueError(f"Unsupported destination type: {destination}")

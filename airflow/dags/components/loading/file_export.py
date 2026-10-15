@@ -10,6 +10,8 @@ from typing import Dict
 import pandas as pd
 from airflow.sdk import task
 
+from components.utils.paths import resolve_within
+
 EXPORT_DIR = "/tmp/airflow_exports/"
 
 
@@ -93,9 +95,11 @@ def file_export(
 
     frame = pd.DataFrame(input_data)
 
+    # An absolute path is reduced to its file name, and anything relative is held to the export
+    # directory: a workflow chooses what a file is called, not where it goes.
     user_specified_path = os.path.basename(file_path) if file_path.startswith("/") else file_path
-    output_path = os.path.join(EXPORT_DIR, user_specified_path)
-    os.makedirs(os.path.dirname(output_path) or EXPORT_DIR, exist_ok=True, mode=0o755)
+    output_path = resolve_within(EXPORT_DIR, user_specified_path)
+    os.makedirs(os.path.dirname(output_path), exist_ok=True, mode=0o755)
 
     exported_file = _export_to_format(frame, output_path, file_format, include_header)
     final_file = _apply_compression(exported_file, compression)

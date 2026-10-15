@@ -10,6 +10,8 @@ import pandas as pd
 from airflow.sdk import task
 from sqlalchemy import create_engine, inspect, text
 
+from components.utils.paths import resolve_within
+
 SHARED_DATA_DIR = "/shared_data/"
 
 
@@ -128,8 +130,8 @@ def _incremental_load_to_file(
     last_sync_timestamp: Optional[str],
 ) -> Dict[str, object]:
     """Perform an incremental load into a local file, merging by key column."""
-    file_path = destination if destination.startswith("/") else os.path.join(SHARED_DATA_DIR, destination)
-    os.makedirs(os.path.dirname(file_path) or SHARED_DATA_DIR, exist_ok=True)
+    file_path = resolve_within(SHARED_DATA_DIR, destination)
+    os.makedirs(os.path.dirname(file_path), exist_ok=True)
 
     existing_df = None
     if os.path.exists(file_path):

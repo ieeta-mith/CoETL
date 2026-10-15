@@ -69,3 +69,15 @@ def test_an_absolute_path_is_reduced_to_its_basename(monkeypatch, tmp_path: Path
 def test_no_data_raises():
     with pytest.raises(ValueError, match="No data provided"):
         call_component(file_export, {"data": []}, file_path="out.csv")
+
+
+@pytest.mark.parametrize("file_path", ["../escape.csv", "a/../../escape.csv", "sub/../../../etc/escape"])
+def test_a_relative_path_cannot_leave_the_export_directory(monkeypatch, tmp_path: Path, file_path):
+    root = tmp_path / "exports"
+    root.mkdir()
+    monkeypatch.setattr(file_export_module, "EXPORT_DIR", str(root))
+
+    with pytest.raises(ValueError, match="outside the directory"):
+        call_component(file_export, DATA, file_path=file_path, file_format="csv")
+
+    assert not (tmp_path / "escape.csv").exists()

@@ -44,7 +44,7 @@ def json(
             source_type = "api"
             source_name = source.split("/")[-1] or "api_response"
         else:
-            file_path = source if source.startswith("/") else resolve_input_file(source, user_id)
+            file_path = resolve_input_file(source, user_id)
             with open(file_path, "r", encoding="utf-8") as handle:
                 data = json_lib.load(handle)
             source_type = "file"

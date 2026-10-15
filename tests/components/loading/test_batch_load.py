@@ -61,13 +61,13 @@ def test_appends_to_an_existing_csv_file(monkeypatch, tmp_path: Path):
     assert len(written) == 10
 
 
-def test_loads_to_a_directory_as_batch_files(tmp_path: Path):
-    destination = str(tmp_path / "batches")
+def test_loads_to_a_directory_as_batch_files(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(batch_load_module, "SHARED_DATA_DIR", str(tmp_path))
 
-    result = call_component(batch_load, DATA, destination=destination, batch_size=2)
+    result = call_component(batch_load, DATA, destination=str(tmp_path / "batches"), batch_size=2)
 
     assert result["files_created"] == 3
-    assert len(list(Path(destination).glob("*.csv"))) == 3
+    assert len(list((tmp_path / "batches").glob("*.csv"))) == 3
 
 
 def test_no_data_raises():
@@ -78,3 +78,28 @@ def test_no_data_raises():
 def test_unsupported_destination_raises():
     with pytest.raises(ValueError, match="Unsupported destination"):
         call_component(batch_load, DATA, destination="not-a-real-destination")
+
+
+@pytest.mark.parametrize(
+    "destination",
+    ["../escape.csv", "sub/../../escape.json", "/tmp/escape.parquet", "/opt/airflow/dags/escape.csv"],
+)
+def test_a_file_destination_outside_the_shared_directory_is_refused(monkeypatch, tmp_path: Path, destination):
+    root = tmp_path / "shared"
+    root.mkdir()
+    monkeypatch.setattr(batch_load_module, "SHARED_DATA_DIR", str(root))
+
+    with pytest.raises(ValueError, match="outside the directory"):
+        call_component(batch_load, DATA, destination=destination)
+
+    assert not (tmp_path / "escape.csv").exists() and not (tmp_path / "escape.json").exists()
+
+
+@pytest.mark.parametrize("destination", ["/etc", "/opt/airflow/dags", "/tmp/batches"])
+def test_a_directory_destination_outside_the_shared_directory_is_refused(monkeypatch, tmp_path: Path, destination):
+    root = tmp_path / "shared"
+    root.mkdir()
+    monkeypatch.setattr(batch_load_module, "SHARED_DATA_DIR", str(root))
+
+    with pytest.raises(ValueError, match="outside the directory"):
+        call_component(batch_load, DATA, destination=destination)
