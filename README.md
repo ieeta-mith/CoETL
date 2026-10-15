@@ -46,6 +46,7 @@ airflow/          Airflow image, entrypoint and DAGs
 backend/api/      FastAPI application
 frontend/         Next.js application
 supabase/         Vendored self-hosted Supabase stack
+db/               Application schema (SQL migrations) and the script that applies them
 tests/            pytest suite, mirroring airflow/dags/components/
 ```
 
@@ -59,6 +60,18 @@ dependency-security updates and production hardening folded in.
 Deployment is Docker Compose on a single VM. Copy `.env.example` to `.env` and generate a real
 value for every name in it — the example file deliberately ships no assignable values, not even
 placeholders, so there is no default credential to forget to change.
+
+The Supabase stack is its own Compose project and has to be running first, because the base stack
+joins its network:
+
+```
+docker compose --env-file .env --project-directory supabase -f supabase/docker-compose.yml up -d
+sh db/migrate.sh        # applies db/migrations to the running database, once each
+docker compose up -d
+```
+
+`db/migrate.sh` runs again whenever a change adds a migration; what it has applied is recorded in
+the database, so it only ever applies what is new.
 
 The domain, reverse proxy and TLS termination are not decided yet; nothing here hardcodes a
 domain, and services listen on configurable internal ports.

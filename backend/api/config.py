@@ -19,6 +19,10 @@ from dotenv import load_dotenv
 
 load_dotenv(override=False)
 
+# Smallest signing secret accepted. Supabase's own tooling generates 32 or more; anything shorter
+# is a secret someone typed rather than generated.
+MIN_JWT_SECRET_LENGTH = 32
+
 # Where generated DAG files are written. The Airflow scheduler reads this same directory through
 # a shared volume.
 DEFAULT_DAG_OUTPUT_DIR = "/opt/airflow/dags"
@@ -67,6 +71,14 @@ def parse_origins(raw: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(origins))
 
 
+def parse_url(name: str, raw: str) -> str:
+    """Require an absolute http(s) URL, and return it without a trailing slash."""
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ConfigError(f"{name} must be an absolute http(s) URL")
+    return raw.rstrip("/")
+
+
 @dataclass(frozen=True)
 class Settings:
     """Resolved settings for one process."""
@@ -74,9 +86,23 @@ class Settings:
     airflow_api_url: str
     airflow_username: str
     airflow_password: str = field(repr=False)
+    # Where the Supabase gateway is reached from this container, and the public key it requires on
+    # every request. The anon key is public by design; the service-role key is never needed here.
+    supabase_url: str = ""
+    supabase_anon_key: str = field(default="", repr=False)
+    # Signs and verifies the access tokens the auth service issues. Whoever holds it can mint a
+    # token for any user, so it is excluded from the repr like the passwords are.
+    jwt_secret: str = field(default="", repr=False)
+    # The public origin of the web application: where a password-reset link sends the user.
+    frontend_url: str = ""
     dag_output_dir: str = DEFAULT_DAG_OUTPUT_DIR
     cors_allowed_origins: tuple[str, ...] = ()
     log_level: str = "INFO"
+
+    @property
+    def auth_api_base(self) -> str:
+        """Base URL of the auth service, as served through the gateway."""
+        return f"{self.supabase_url}/auth/v1"
 
     @property
     def airflow_api_base(self) -> str:
@@ -95,10 +121,18 @@ def load_settings() -> Settings:
     The password is read here and never logged: `Settings` excludes it from its repr, so an
     accidental log line of the settings object cannot print it.
     """
+    jwt_secret = _required("JWT_SECRET")
+    if len(jwt_secret) < MIN_JWT_SECRET_LENGTH:
+        raise ConfigError(f"JWT_SECRET must be at least {MIN_JWT_SECRET_LENGTH} characters")
+
     return Settings(
         airflow_api_url=_required("AIRFLOW_API_URL").rstrip("/"),
         airflow_username=_required("AIRFLOW_ADMIN_USERNAME"),
         airflow_password=_required("AIRFLOW_ADMIN_PASSWORD"),
+        supabase_url=parse_url("SUPABASE_URL", _required("SUPABASE_URL")),
+        supabase_anon_key=_required("SUPABASE_ANON_KEY"),
+        jwt_secret=jwt_secret,
+        frontend_url=parse_url("FRONTEND_URL", _required("FRONTEND_URL")),
         dag_output_dir=_optional("DAG_OUTPUT_DIR", DEFAULT_DAG_OUTPUT_DIR),
         # Absent means no cross-origin request is allowed, which is the safe end of the range.
         # Widening it is a deliberate act of configuration.
