@@ -85,18 +85,6 @@ def json_file(tmp_path: Path, sample_rows) -> Path:
     return path
 
 
-@pytest.fixture
-def xml_file(tmp_path: Path, sample_rows) -> Path:
-    """``sample_rows`` written to a real XML file."""
-    rows = "".join(
-        "<row>" + "".join(f"<{k}>{'' if v is None else v}</{k}>" for k, v in row.items()) + "</row>"
-        for row in sample_rows
-    )
-    path = tmp_path / "sample.xml"
-    path.write_text(f"<?xml version='1.0' encoding='utf-8'?><rows>{rows}</rows>", encoding="utf-8")
-    return path
-
-
 # --- Cohort fixtures ---------------------------------------------------------------------------
 #
 # Shaped the way the harmonization components expect: a wide export with a column per measurement,

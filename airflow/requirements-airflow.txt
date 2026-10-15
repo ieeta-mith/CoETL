@@ -33,8 +33,6 @@ python-dateutil
 # --- Extraction components ----------------------------------------------------------------
 requests
 beautifulsoup4
-lxml
-paramiko
 jsonpath-ng
 chardet
 
@@ -43,6 +41,8 @@ chardet
 python-snappy==0.7.3
 # xlsx export (file_export.py). In the constraints file.
 openpyxl
+# xml export (file_export.py): pandas' to_xml parses with lxml. In the constraints file.
+lxml
 
 # --- Analysis components: plotting ----------------------------------------------------------
 # Not in the constraints file; pinned here so builds are reproducible.
