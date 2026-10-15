@@ -16,6 +16,11 @@ WORKDIR /app
 
 FROM base AS build
 
+# Anything named NEXT_PUBLIC_* is written into the browser bundle when the app is built, so the
+# address of the API has to be known here rather than when the container starts.
+ARG NEXT_PUBLIC_API_URL
+ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+
 COPY package.json package-lock.json ./
 RUN npm ci
 
