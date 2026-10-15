@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json
+import json as json_lib
 import os
 from typing import Dict, Optional
 
@@ -15,8 +15,11 @@ from components.utils.pandas_io import to_records
 from components.utils.resolve_file import resolve_input_file
 
 
+# The task is named `json`: the compiler imports a component under the name its editor label
+# slugs to, and the label is "JSON". The standard library module is imported under another name
+# so the two do not collide.
 @task
-def json_extract(
+def json(
     source: str,
     json_path: Optional[str] = None,
     flatten_nested: bool = True,
@@ -43,7 +46,7 @@ def json_extract(
         else:
             file_path = source if source.startswith("/") else resolve_input_file(source, user_id)
             with open(file_path, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
+                data = json_lib.load(handle)
             source_type = "file"
             source_name = os.path.basename(source)
 
@@ -72,5 +75,5 @@ def json_extract(
         raise ValueError(f"Failed to fetch data from API endpoint '{source}': {exc}") from exc
     except FileNotFoundError as exc:
         raise ValueError(f"JSON file not found: {source}") from exc
-    except json.JSONDecodeError as exc:
+    except json_lib.JSONDecodeError as exc:
         raise ValueError(f"Invalid JSON format in '{source}': {exc}") from exc

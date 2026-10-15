@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 
 import pytest
@@ -10,7 +11,7 @@ from conftest import call_component
 
 pytest.importorskip("airflow.sdk", reason="Airflow is not installed in this environment")
 
-from components.extraction.json import json_extract  # noqa: E402
+from components.extraction.json import json as json_task  # noqa: E402
 
 
 class FakeResponse:
@@ -25,7 +26,7 @@ class FakeResponse:
 
 
 def test_reads_a_list_of_records_from_a_file(json_file, sample_rows):
-    result = call_component(json_extract, str(json_file))
+    result = call_component(json_task, str(json_file))
 
     assert result["source_type"] == "file"
     assert result["filename"] == json_file.name
@@ -38,7 +39,7 @@ def test_a_single_object_becomes_one_record(tmp_path):
     path = tmp_path / "single.json"
     path.write_text(json.dumps({"a": 1, "b": 2}), encoding="utf-8")
 
-    result = call_component(json_extract, str(path))
+    result = call_component(json_task, str(path))
 
     assert result["data"] == [{"a": 1, "b": 2}]
 
@@ -47,7 +48,7 @@ def test_json_path_narrows_to_a_nested_field(tmp_path):
     path = tmp_path / "nested.json"
     path.write_text(json.dumps({"data": {"rows": [{"x": 1}, {"x": 2}]}}), encoding="utf-8")
 
-    result = call_component(json_extract, str(path), json_path="$.data.rows[*]")
+    result = call_component(json_task, str(path), json_path="$.data.rows[*]")
 
     assert result["data"] == [{"x": 1}, {"x": 2}]
 
@@ -58,7 +59,7 @@ def test_fetches_from_an_http_source(monkeypatch):
         lambda url, timeout: FakeResponse([{"id": 1}, {"id": 2}]),
     )
 
-    result = call_component(json_extract, "https://example.com/api/items")
+    result = call_component(json_task, "https://example.com/api/items")
 
     assert result["source_type"] == "api"
     assert result["data"] == [{"id": 1}, {"id": 2}]
@@ -66,4 +67,11 @@ def test_fetches_from_an_http_source(monkeypatch):
 
 def test_missing_file_is_reported_as_a_value_error(tmp_path):
     with pytest.raises(ValueError, match="not found"):
-        call_component(json_extract, str(tmp_path / "missing.json"))
+        call_component(json_task, str(tmp_path / "missing.json"))
+
+
+def test_the_task_is_importable_under_the_name_the_compiler_emits():
+    """The editor's label slugs to `json`, and the generated DAG imports exactly that name."""
+    module = importlib.import_module("components.extraction.json")
+
+    assert hasattr(module.json, "function")
