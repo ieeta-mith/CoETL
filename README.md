@@ -66,12 +66,15 @@ joins its network:
 
 ```
 docker compose --env-file .env --project-directory supabase -f supabase/docker-compose.yml up -d
-sh db/migrate.sh        # applies db/migrations to the running database, once each
+sh db/migrate.sh                        # applies db/migrations to the running database, once each
+sh db/generate-worker-token.sh --update-env   # the token workers read uploaded files with
 docker compose up -d
 ```
 
 `db/migrate.sh` runs again whenever a change adds a migration; what it has applied is recorded in
-the database, so it only ever applies what is new.
+the database, so it only ever applies what is new. The worker token is for a database role that can
+read the uploads bucket and nothing else; it expires after a year and is renewed with the same
+command.
 
 The domain, reverse proxy and TLS termination are not decided yet; nothing here hardcodes a
 domain, and services listen on configurable internal ports.

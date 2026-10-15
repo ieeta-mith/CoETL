@@ -25,3 +25,11 @@ pyjwt==2.15.1
 # Required by pydantic's EmailStr, which validates the address on every auth route. Declared
 # directly because pydantic only pulls it in as an optional extra.
 email-validator==2.3.0
+
+# Reads multipart bodies, which is how a file is uploaded. 0.0.20 and earlier carry 14 advisories,
+# among them CVE-2026-24486 (arbitrary file write), CVE-2026-42561 (unbounded part-header DoS) and
+# CVE-2026-53539 (quadratic querystring parsing); 0.0.32 is the current release and has none.
+python-multipart==0.0.32
+
+# The Supabase Storage client, on its own. Used for uploads, with the caller's own token.
+storage3==2.32.0

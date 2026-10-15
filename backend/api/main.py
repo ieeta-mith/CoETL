@@ -12,9 +12,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from api.config import Settings, get_settings
-from api.routes import auth
+from api.routes import auth, workflows
 from api.services.gotrue import GoTrueClient
+from api.services.storage import UploadStorage
 from api.utils.airflow_api import AirflowAPIError, build_client
+from api.utils.body_limit import BodySizeLimitMiddleware
+from api.utils.uploads import MAX_UPLOAD_REQUEST_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +25,9 @@ logger = logging.getLogger(__name__)
 # a browser may send cross-origin is a visible change.
 CORS_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 CORS_HEADERS = ["Authorization", "Content-Type"]
+
+# What any request body may weigh unless its route says otherwise.
+DEFAULT_BODY_LIMIT = 1024 * 1024
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -39,11 +45,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # token is fetched once rather than per request.
         app.state.airflow = build_client(settings)
         app.state.gotrue = GoTrueClient(settings.auth_api_base, settings.supabase_anon_key)
+        app.state.storage = UploadStorage(settings.supabase_url, settings.supabase_anon_key)
         try:
             yield
         finally:
             await app.state.airflow.aclose()
             await app.state.gotrue.aclose()
+            await app.state.storage.aclose()
 
     # The interactive docs are off unless asked for: they publish the shape of every endpoint,
     # and nothing outside development needs them.
@@ -57,6 +65,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/openapi.json" if docs_enabled else None,
     )
     app.state.settings = settings
+
+    # A body is refused once it passes what its route allows, before the route reads it. Every
+    # route takes a small JSON document except the one that takes a file.
+    app.add_middleware(
+        BodySizeLimitMiddleware,
+        default_limit=DEFAULT_BODY_LIMIT,
+        path_limits={"/api/workflows/file_input": MAX_UPLOAD_REQUEST_BYTES},
+    )
 
     # An empty allow-list means no cross-origin request is permitted, so the middleware is left
     # off entirely rather than installed with nothing to allow.
@@ -89,6 +105,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse(status_code=422, content={"detail": errors})
 
     app.include_router(auth.router)
+    app.include_router(workflows.router)
 
     @app.get("/health")
     async def health() -> dict[str, str]:

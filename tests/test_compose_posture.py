@@ -23,6 +23,7 @@ ENV_EXAMPLE = REPO_ROOT / ".env.example"
 # and calls the auth service with the public key; it has no use for any of these, and a service
 # that never receives one cannot leak it.
 NEVER_FOR_THE_API = (
+    "STORAGE_WORKER_TOKEN",
     "SERVICE_ROLE_KEY",
     "SUPABASE_SECRET_KEY",
     "POSTGRES_PASSWORD",
@@ -65,10 +66,35 @@ def test_the_api_reaches_the_supabase_gateway_over_the_supabase_network(parsed: 
     assert network["name"] == "supabase_default"
 
 
-def test_no_airflow_service_joins_the_supabase_network(parsed: dict):
+def test_only_the_scheduler_among_the_airflow_services_joins_the_supabase_network(parsed: dict):
+    """It runs the tasks, so it is the one that fetches uploads; nothing else in Airflow needs to."""
+    joined = {
+        name
+        for name, service in parsed["services"].items()
+        if name.startswith("airflow") and "supabase" in service.get("networks", [])
+    }
+    assert joined == {"airflow-scheduler"}
+
+
+# What a worker must never hold. The signing secret mints a token for any role, the service-role key
+# bypasses every policy, and the database password is the database.
+NEVER_FOR_WORKERS = ("JWT_SECRET", "SERVICE_ROLE_KEY", "SUPABASE_SECRET_KEY", "POSTGRES_PASSWORD", "DASHBOARD_PASSWORD")
+
+
+def test_the_scheduler_reads_uploads_with_the_workers_token_and_nothing_stronger(parsed: dict):
+    environment = parsed["services"]["airflow-scheduler"]["environment"]
+    for name in ("SUPABASE_URL", "SUPABASE_ANON_KEY", "STORAGE_WORKER_TOKEN"):
+        assert ":?" in environment[name] and ":-" not in environment[name], name
+    for name in NEVER_FOR_WORKERS:
+        assert name not in environment, f"the scheduler receives {name}"
+        assert not any(f"${{{name}" in str(value) for value in environment.values()), name
+
+
+def test_the_workers_token_reaches_the_scheduler_and_no_one_else(parsed: dict):
     for name, service in parsed["services"].items():
-        if name.startswith("airflow"):
-            assert "supabase" not in service.get("networks", []), name
+        environment = service.get("environment") or {}
+        has_it = "STORAGE_WORKER_TOKEN" in environment
+        assert has_it == (name == "airflow-scheduler"), name
 
 
 def test_the_web_build_is_given_the_api_address_it_bakes_in(parsed: dict):

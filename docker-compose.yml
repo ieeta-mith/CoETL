@@ -110,8 +110,19 @@ services:
       retries: 5
       start_period: 40s
 
+  # Runs the tasks (LocalExecutor), so it is the one Airflow service that reads uploaded files. It
+  # reaches Storage through the Supabase gateway with a token for a role that can read the uploads
+  # bucket and nothing else: no write, no delete, no table - and never the service-role key.
   airflow-scheduler:
     <<: *airflow-common
+    environment:
+      <<: *airflow-common-env
+      SUPABASE_URL: ${SUPABASE_URL:?required}
+      SUPABASE_ANON_KEY: ${ANON_KEY:?required}
+      STORAGE_WORKER_TOKEN: ${STORAGE_WORKER_TOKEN:?required}
+    networks:
+      - coetl-internal
+      - supabase
     command: ["scheduler"]
     depends_on:
       airflow-init:
