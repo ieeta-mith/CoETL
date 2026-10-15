@@ -36,7 +36,14 @@ RUN pip install --no-cache-dir \
       --constraint "${AIRFLOW_CONSTRAINTS}" \
       -r /opt/airflow/requirements-airflow.txt
 
-# No DAGs are copied into the image: this is the runtime only, and DAGs are mounted at run time.
+# The components the generated DAGs import, as a package on the import path. They are not placed
+# under /opt/airflow/dags: that directory is a volume the API writes DAG files into, and a volume
+# is filled from the image once and never refreshed, so a component copied there would be stale
+# after the first rebuild.
+ENV PYTHONPATH=/opt/airflow/lib
+COPY --chown=airflow:root dags/components /opt/airflow/lib/components
+
+# No DAGs are copied into the image: the DAG files are written at run time.
 
 
 # Test dependencies, on top of the runtime. Built from `runtime` rather than from the base image
