@@ -1,0 +1,161 @@
+"""The editor's task registry, checked against the components it compiles to.
+
+The editor's `type`, `subtype` and label are not display text: the compiler turns them into the
+import path of a component, and each parameter name into a keyword argument of the generated
+call. Nothing else ties the two sides together, so a label that does not slug to a function name,
+or a field the component does not accept, is not caught until a workflow built from it fails to
+parse or to run.
+
+Each registry entry is compiled with the real compiler into a one-task workflow, and the source it
+emits is read back: the import must resolve to an Airflow task, every keyword must be a parameter
+that task accepts, and every parameter it requires must be one the editor offers.
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib
+import inspect
+import re
+from pathlib import Path
+
+import pytest
+
+from api.utils.dag_factory import render_dag
+
+pytest.importorskip("airflow.sdk", reason="Airflow is not installed in this environment")
+
+REGISTRY_FILE = (
+    Path(__file__).resolve().parents[1]
+    / "frontend"
+    / "src"
+    / "components"
+    / "airflow-tasks"
+    / "Registry.ts"
+)
+
+ENTRY = re.compile(r'^  "(?P<label>[^"]+)": \{$', re.MULTILINE)
+
+# A field starts at the beginning of a line or straight after a brace, so a field written on one
+# line is found as well as one spread over several.
+FIELD_NAME = re.compile(r'(?:^|\{)\s*name:\s*"([^"]+)"', re.MULTILINE)
+FIELD_VALUE = re.compile(r"(?:^|[{,])\s*value:", re.MULTILINE)
+
+# Parameters the compiler supplies itself rather than the editor.
+COMPILER_SUPPLIED = {"user_id"}
+
+
+def parse_registry(text: str) -> list[dict]:
+    """Read the entries out of Registry.ts: label, type, subtype and the names of its fields.
+
+    The file is a plain object literal in one fixed layout, so a pattern is enough, and a change
+    of layout that defeats it fails the count check below rather than quietly yielding nothing.
+    """
+    starts = list(ENTRY.finditer(text))
+    entries = []
+    for index, match in enumerate(starts):
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
+        body = text[match.end() : end]
+        kind = re.search(r'^    type: "([^"]+)"', body, re.MULTILINE)
+        subtype = re.search(r'^    subtype: "([^"]+)"', body, re.MULTILINE)
+        entries.append(
+            {
+                "label": match.group("label"),
+                "type": kind.group(1) if kind else None,
+                "subtype": subtype.group(1) if subtype else None,
+                "fields": FIELD_NAME.findall(body),
+                "value_count": len(FIELD_VALUE.findall(body)),
+            }
+        )
+    return entries
+
+
+REGISTRY_TEXT = REGISTRY_FILE.read_text(encoding="utf-8")
+ENTRIES = parse_registry(REGISTRY_TEXT)
+
+
+def compile_entry(entry: dict) -> ast.Module:
+    """What the compiler emits for a workflow of this one task, with every field left empty."""
+    workflow = {
+        "dag_id": "Registry Check",
+        "schedule": None,
+        "start_date": "2026-01-15",
+        "tasks": [
+            {
+                "id": "task_1",
+                "type": entry["type"],
+                "subtype": entry["subtype"],
+                "content": entry["label"],
+                "config": [{"name": name, "value": ""} for name in entry["fields"]],
+                "dependencies": [],
+            }
+        ],
+    }
+    return ast.parse(render_dag(workflow, None))
+
+
+def test_the_whole_registry_was_read():
+    """Every entry in the file was found, so a reformatted file cannot make the rest vacuous."""
+    assert ENTRIES
+    assert len(ENTRIES) == REGISTRY_TEXT.count("component: ")
+    assert all(entry["type"] for entry in ENTRIES)
+    assert all(entry["fields"] for entry in ENTRIES)
+    # Every field carries a default value, so a field the name pattern missed shows up here.
+    assert all(len(entry["fields"]) == entry["value_count"] for entry in ENTRIES)
+
+
+def test_no_two_entries_compile_to_the_same_component():
+    paths = [
+        (entry["type"], entry["subtype"], re.sub(r"[\s-]+", "_", entry["label"]).lower())
+        for entry in ENTRIES
+    ]
+    assert len({(t.lower(), (s or "").lower(), label) for t, s, label in paths}) == len(ENTRIES)
+
+
+@pytest.mark.parametrize("entry", ENTRIES, ids=lambda entry: entry["label"])
+def test_the_entry_compiles_to_a_task_that_exists(entry):
+    tree = compile_entry(entry)
+
+    imports = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("components.")
+    ]
+    assert len(imports) == 1
+    module = importlib.import_module(imports[0].module)
+    task = getattr(module, imports[0].names[0].name)
+
+    # A plain module or function here would build into a DAG that fails when it runs.
+    assert hasattr(task, "function"), f"{imports[0].module} does not expose an Airflow task"
+
+
+@pytest.mark.parametrize("entry", ENTRIES, ids=lambda entry: entry["label"])
+def test_the_entry_offers_the_parameters_the_task_takes(entry):
+    tree = compile_entry(entry)
+
+    import_node = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("components.")
+    )
+    task = getattr(importlib.import_module(import_node.module), import_node.names[0].name)
+    accepted = inspect.signature(task.function).parameters
+
+    # The compiled call is `task.override(task_id=...)(<parameters>)`: the outer call's keywords.
+    call = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Call)
+    )
+    passed = {keyword.arg for keyword in call.keywords} - COMPILER_SUPPLIED
+
+    unknown = sorted(passed - set(accepted))
+    assert not unknown, f"the editor offers {unknown}, which {import_node.module} does not accept"
+
+    required = {
+        name
+        for name, parameter in accepted.items()
+        if parameter.default is inspect.Parameter.empty and name not in COMPILER_SUPPLIED
+    }
+    missing = sorted(required - passed)
+    assert not missing, f"{import_node.module} requires {missing}, which the editor does not offer"
