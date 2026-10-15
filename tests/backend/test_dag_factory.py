@@ -83,6 +83,23 @@ def test_only_extraction_components_are_given_the_user_id():
     assert source.count("user_id=USER_ID") == 1
 
 
+def test_the_json_task_is_given_the_user_id():
+    config = workflow()
+    config["tasks"] = [
+        {
+            "id": "read_json",
+            "type": "Extraction",
+            "subtype": None,
+            "content": "JSON",
+            "config": [{"name": "source", "value": "input.json"}],
+            "dependencies": [],
+        }
+    ]
+    source = render_dag(config, USER)
+    assert "from components.extraction.json import json" in source
+    assert "json.override(task_id='read_json')(source='input.json', user_id=USER_ID)" in source
+
+
 def test_no_user_means_no_injected_user_id():
     source = render_dag(workflow(), None)
     assert "user_id=USER_ID" not in source
