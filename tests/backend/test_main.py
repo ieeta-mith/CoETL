@@ -18,6 +18,10 @@ def settings(**overrides) -> Settings:
         "airflow_api_url": "http://airflow-apiserver:8080",
         "airflow_username": "coetl-service",
         "airflow_password": "a-password",
+        "supabase_url": "http://supabase-envoy:8000",
+        "supabase_anon_key": "an-anon-key",
+        "jwt_secret": "j" * 40,
+        "frontend_url": ORIGIN,
     }
     values.update(overrides)
     return Settings(**values)
@@ -94,3 +98,14 @@ def test_the_airflow_client_lives_for_the_life_of_the_process():
         client = app.state.airflow
         assert isinstance(client._client, httpx.AsyncClient)
     assert client._client.is_closed
+
+
+def test_a_rejected_field_is_named_but_its_value_is_not_repeated():
+    """The default validation response echoes the submitted value, which here is a password."""
+    body = {"email": "person@example.com", "full_name": "A Person", "password": "short"}
+    with TestClient(create_app(settings())) as client:
+        response = client.post("/api/auth/signup", json=body)
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "password"]
+    assert "short" not in response.text.replace("Password must be at least", "")
+    assert "input" not in response.text

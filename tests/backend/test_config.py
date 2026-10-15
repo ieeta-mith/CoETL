@@ -10,6 +10,10 @@ REQUIRED = {
     "AIRFLOW_API_URL": "http://airflow-apiserver:8080",
     "AIRFLOW_ADMIN_USERNAME": "coetl-service",
     "AIRFLOW_ADMIN_PASSWORD": "a-password",
+    "SUPABASE_URL": "http://supabase-envoy:8000",
+    "SUPABASE_ANON_KEY": "an-anon-key",
+    "JWT_SECRET": "j" * 40,
+    "FRONTEND_URL": "https://coetl.example",
 }
 
 
@@ -57,10 +61,34 @@ def test_a_trailing_slash_does_not_double_up(env):
     assert load_settings().airflow_api_base == "http://airflow-apiserver:8080/api/v2"
 
 
-def test_the_password_is_not_in_the_repr(env):
-    """A settings object reaching a log line must not take the credential with it."""
+def test_no_secret_is_in_the_repr(env):
+    """A settings object reaching a log line must not take a credential with it."""
+    rendered = repr(load_settings())
+    for secret in ("a-password", "an-anon-key", "j" * 40):
+        assert secret not in rendered
+
+
+def test_the_auth_service_is_reached_through_the_gateway(env):
+    env.setenv("SUPABASE_URL", "http://supabase-envoy:8000/")
     settings = load_settings()
-    assert "a-password" not in repr(settings)
+    assert settings.supabase_url == "http://supabase-envoy:8000"
+    assert settings.auth_api_base == "http://supabase-envoy:8000/auth/v1"
+
+
+@pytest.mark.parametrize("short", ["", "   ", "x" * 31])
+def test_a_short_signing_secret_is_refused(env, short):
+    """A secret someone typed is not a signing key; there is no default to fall back on."""
+    env.setenv("JWT_SECRET", short)
+    with pytest.raises(ConfigError, match="JWT_SECRET"):
+        load_settings()
+
+
+@pytest.mark.parametrize("name", ["SUPABASE_URL", "FRONTEND_URL"])
+@pytest.mark.parametrize("value", ["supabase-envoy:8000", "ftp://host", "/relative"])
+def test_a_url_setting_must_be_absolute(env, name, value):
+    env.setenv(name, value)
+    with pytest.raises(ConfigError, match=name):
+        load_settings()
 
 
 def test_optional_values_fall_back(env):

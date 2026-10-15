@@ -18,3 +18,10 @@ python-dotenv==1.2.3
 # Async HTTP client for the Airflow REST API. Also the version the Airflow 3.3.1 constraints
 # pin, so both sides of that conversation run the same client.
 httpx==0.28.1
+
+# Verifies the access tokens the auth service issues. No advisories at this version.
+pyjwt==2.15.1
+
+# Required by pydantic's EmailStr, which validates the address on every auth route. Declared
+# directly because pydantic only pulls it in as an optional extra.
+email-validator==2.3.0

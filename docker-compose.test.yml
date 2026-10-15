@@ -39,6 +39,9 @@ services:
       # reference, so both are readable here.
       - ./supabase:/workspace/supabase:ro
       - ./.env.example:/workspace/.env.example:ro
+      - ./docker-compose.yml:/workspace/docker-compose.yml:ro
+      # The application schema and the script that applies it, checked as files.
+      - ./db:/workspace/db:ro
       # The editor's task registry is checked against the components it compiles to, so the one
       # file that holds it is readable here.
       - ./frontend/src/components/airflow-tasks/Registry.ts:/workspace/frontend/src/components/airflow-tasks/Registry.ts:ro

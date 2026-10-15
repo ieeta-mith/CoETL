@@ -1,0 +1,123 @@
+"""The application schema, read from the migration files.
+
+Every table the application creates in `public` is reachable through the REST API by whoever holds
+the public key, unless the migration that creates it says otherwise: the stack grants new tables
+to the anon and authenticated roles by default. These checks read the SQL rather than a running
+database, because what they guard is a property of the files, and a migration written in a hurry
+is exactly where a table gets created without it.
+
+Whether the policies do the right thing is a question for the stack itself; these only ensure that
+no table is ever left without any.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+MIGRATIONS_DIR = REPO_ROOT / "db" / "migrations"
+RUNNER = REPO_ROOT / "db" / "migrate.sh"
+
+MIGRATIONS = sorted(MIGRATIONS_DIR.glob("*.sql"))
+
+
+def sql(path: Path) -> str:
+    """The file's SQL with comments removed, so a commented-out statement counts for nothing."""
+    text = path.read_text(encoding="utf-8")
+    text = re.sub(r"--[^\n]*", "", text)
+    return re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+
+
+def test_there_are_migrations():
+    assert MIGRATIONS
+
+
+@pytest.mark.parametrize("path", MIGRATIONS, ids=lambda p: p.name)
+def test_a_migration_name_sorts_in_the_order_it_runs(path):
+    """The runner applies files in name order, so a name has to carry the order."""
+    assert re.fullmatch(r"\d{4}_[a-z0-9_]+\.sql", path.name)
+
+
+def test_migration_numbers_are_unique():
+    numbers = [path.name[:4] for path in MIGRATIONS]
+    assert len(numbers) == len(set(numbers))
+
+
+@pytest.mark.parametrize("path", MIGRATIONS, ids=lambda p: p.name)
+def test_every_public_table_has_row_level_security_switched_on(path):
+    text = sql(path)
+    created = re.findall(
+        r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?public\.(\w+)", text, flags=re.IGNORECASE
+    )
+    for table in created:
+        assert re.search(
+            rf"ALTER\s+TABLE\s+public\.{table}\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY",
+            text,
+            flags=re.IGNORECASE,
+        ), f"public.{table} is created without row-level security"
+
+
+@pytest.mark.parametrize("path", MIGRATIONS, ids=lambda p: p.name)
+def test_every_definer_function_fixes_its_search_path(path):
+    """A function that runs with its owner's rights must not resolve names through the caller's."""
+    text = sql(path)
+    for function in re.finditer(
+        r"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([\w.]+)\(.*?\$\$;", text, flags=re.DOTALL | re.IGNORECASE
+    ):
+        body = function.group(0)
+        if re.search(r"SECURITY\s+DEFINER", body, flags=re.IGNORECASE):
+            assert re.search(r"SET\s+search_path", body, flags=re.IGNORECASE), (
+                f"{function.group(1)} is SECURITY DEFINER without a fixed search_path"
+            )
+
+
+def test_new_tables_start_closed_and_nothing_reopens_that():
+    """The stack's default grants are withdrawn, and no migration puts them back by default."""
+    text = "\n".join(sql(path) for path in MIGRATIONS)
+    assert re.search(
+        r"ALTER\s+DEFAULT\s+PRIVILEGES.*?IN\s+SCHEMA\s+public\s+REVOKE\s+ALL\s+ON\s+TABLES\s+FROM\s+anon",
+        text,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
+    assert not re.search(
+        r"ALTER\s+DEFAULT\s+PRIVILEGES[^;]*\bGRANT\b[^;]*\b(anon|authenticated|PUBLIC)\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+
+@pytest.mark.parametrize("path", MIGRATIONS, ids=lambda p: p.name)
+def test_no_migration_carries_a_credential(path):
+    assert not re.search(r"PASSWORD\s+'", sql(path), flags=re.IGNORECASE)
+
+
+# --- the runner ------------------------------------------------------------------------------
+
+
+def test_the_runner_is_executable_and_stops_on_the_first_error():
+    assert os.access(RUNNER, os.X_OK)
+    text = RUNNER.read_text(encoding="utf-8")
+    assert "set -eu" in text
+    assert "ON_ERROR_STOP=1" in text
+
+
+def test_the_runner_records_a_migration_in_the_same_transaction_that_applies_it():
+    """So a migration that fails leaves nothing behind and is simply run again."""
+    text = RUNNER.read_text(encoding="utf-8")
+    assert text.index("BEGIN;") < text.index('cat "$file"') < text.index("INSERT INTO coetl.migrations")
+    assert text.index("INSERT INTO coetl.migrations") < text.index("COMMIT;")
+
+
+def test_the_runner_holds_a_name_to_a_plain_file_name_before_using_it_in_sql():
+    text = RUNNER.read_text(encoding="utf-8")
+    assert "[!A-Za-z0-9_.-]" in text
+    assert text.index("[!A-Za-z0-9_.-]") < text.index("SELECT 1 FROM coetl.migrations")
+
+
+def test_the_migration_record_is_not_in_a_schema_the_rest_api_exposes():
+    text = RUNNER.read_text(encoding="utf-8")
+    assert "coetl.migrations" in text and "public.migrations" not in text
