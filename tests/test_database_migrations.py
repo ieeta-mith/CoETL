@@ -121,3 +121,67 @@ def test_the_runner_holds_a_name_to_a_plain_file_name_before_using_it_in_sql():
 def test_the_migration_record_is_not_in_a_schema_the_rest_api_exposes():
     text = RUNNER.read_text(encoding="utf-8")
     assert "coetl.migrations" in text and "public.migrations" not in text
+
+
+# --- storage ---------------------------------------------------------------------------------
+
+
+def _policies(text: str) -> list[str]:
+    return re.findall(r"CREATE\s+POLICY.*?;", text, flags=re.DOTALL | re.IGNORECASE)
+
+
+@pytest.mark.parametrize("path", MIGRATIONS, ids=lambda p: p.name)
+def test_every_storage_policy_names_its_role_and_its_bucket(path):
+    """A policy with no role applies to everyone, and one with no bucket to every bucket."""
+    for policy in _policies(sql(path)):
+        if not re.search(r"ON\s+storage\.objects", policy, flags=re.IGNORECASE):
+            continue
+        assert re.search(r"\bTO\s+\w+", policy, flags=re.IGNORECASE), policy[:80]
+        assert not re.search(r"\bTO\s+(public|anon|service_role)\b", policy, flags=re.IGNORECASE), policy[:80]
+        assert re.search(r"bucket_id\s*=\s*'[\w-]+'", policy), policy[:80]
+
+
+@pytest.mark.parametrize("path", MIGRATIONS, ids=lambda p: p.name)
+def test_a_users_storage_policies_are_tied_to_their_own_folder(path):
+    for policy in _policies(sql(path)):
+        if re.search(r"TO\s+authenticated", policy, flags=re.IGNORECASE) and "storage.objects" in policy:
+            assert "auth.uid()" in policy, policy[:80]
+
+
+def test_the_worker_role_can_read_and_nothing_more():
+    text = "\n".join(sql(path) for path in MIGRATIONS)
+    assert re.search(r"CREATE\s+ROLE\s+coetl_worker\s+NOLOGIN", text, flags=re.IGNORECASE)
+    for grant in re.findall(r"GRANT\s+(.*?)\s+TO\s+coetl_worker", text, flags=re.DOTALL | re.IGNORECASE):
+        assert not re.search(r"\b(INSERT|UPDATE|DELETE|ALL|TRUNCATE|REFERENCES|TRIGGER)\b", grant, flags=re.IGNORECASE), grant
+        assert "public." not in grant
+    worker_policies = [p for p in _policies(text) if "coetl_worker" in p]
+    assert worker_policies and all(re.search(r"FOR\s+SELECT", p, flags=re.IGNORECASE) for p in worker_policies)
+
+
+def test_the_uploads_bucket_is_private_and_sized():
+    text = "\n".join(sql(path) for path in MIGRATIONS)
+    assert re.search(r"INSERT\s+INTO\s+storage\.buckets.*?false", text, flags=re.DOTALL | re.IGNORECASE)
+    assert "file_size_limit" in text
+
+
+WORKER_TOKEN_SCRIPT = REPO_ROOT / "db" / "generate-worker-token.sh"
+
+
+def test_the_worker_token_script_mints_for_the_worker_role_and_never_the_service_role():
+    assert os.access(WORKER_TOKEN_SCRIPT, os.X_OK)
+    text = WORKER_TOKEN_SCRIPT.read_text(encoding="utf-8")
+    assert '\\"role\\":\\"coetl_worker\\"' in text
+    assert "service_role" not in text
+    assert "set -eu" in text
+
+
+def test_the_worker_token_script_refuses_a_short_secret_and_a_long_lifetime_is_a_whole_number():
+    text = WORKER_TOKEN_SCRIPT.read_text(encoding="utf-8")
+    assert "shorter than 32 characters" in text
+    assert "[!0-9]" in text
+
+
+def test_the_worker_token_is_written_without_passing_through_a_command():
+    """The token goes in through the environment, not into text a shell or awk would interpret."""
+    text = WORKER_TOKEN_SCRIPT.read_text(encoding="utf-8")
+    assert 'ENVIRON["TOKEN"]' in text
