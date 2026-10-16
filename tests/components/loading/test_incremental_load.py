@@ -89,3 +89,17 @@ def test_missing_key_column_raises():
 def test_no_data_raises():
     with pytest.raises(ValueError, match="No data provided"):
         call_component(incremental_load, {"data": []}, destination="x.csv", key_columns="id")
+
+
+@pytest.mark.parametrize("destination", ["../escape.csv", "/tmp/escape.csv", "a/../../escape.json"])
+def test_a_file_destination_outside_the_shared_directory_is_refused(monkeypatch, tmp_path: Path, destination):
+    root = tmp_path / "shared"
+    root.mkdir()
+    monkeypatch.setattr(incremental_load_module, "SHARED_DATA_DIR", str(root))
+
+    with pytest.raises(ValueError, match="outside the directory"):
+        call_component(
+            incremental_load, {"data": [{"id": 1, "name": "alice"}]}, destination=destination, key_columns="id"
+        )
+
+    assert not (tmp_path / "escape.csv").exists()

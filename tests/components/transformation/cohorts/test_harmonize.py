@@ -114,7 +114,7 @@ def test_reports_how_many_mapping_rules_were_applied(cohort_key_value_rows, coho
     assert result["filename"] == "cohort.csv"
 
 
-def test_loads_mappings_from_a_file_path(tmp_path, cohort_key_value_rows, cohort_mapping_rows):
+def test_loads_mappings_from_a_file_path(local_inputs, tmp_path, cohort_key_value_rows, cohort_mapping_rows):
     path = tmp_path / "mappings.csv"
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv_module.DictWriter(handle, fieldnames=list(cohort_mapping_rows[0]))

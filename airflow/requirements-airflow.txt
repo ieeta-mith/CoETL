@@ -49,6 +49,11 @@ lxml
 matplotlib==3.11.1
 seaborn==0.13.2
 
+# --- Storage --------------------------------------------------------------------------------
+# The Supabase Storage client, on its own: no realtime, no websockets. Not in the constraints file;
+# it adds one package, `deprecation`, and runs on the httpx the constraints already pin.
+storage3==2.32.0
+
 # --- Templating ---------------------------------------------------------------------------
 jinja2
 
@@ -58,8 +63,7 @@ jinja2
 # papermill. Nothing currently in the image imports any of it, so it is added alongside the
 # components that need it rather than carried unused.
 #
-# supabase-py. It cannot currently be installed alongside Airflow 3.3.1: supabase 2.31.0 requires
-# realtime 2.31.0, which caps websockets at <16, while the Airflow constraints pin
-# websockets==16.1.1. No supabase release lifts that cap, including the 3.0.0 alpha. Nothing in
-# the image needs it yet; when something does, the Storage REST API can be called with httpx,
-# which the constraints already pin at 0.28.1.
+# supabase-py, the umbrella package. It cannot be installed alongside Airflow 3.3.1: supabase 2.31.0
+# requires realtime 2.31.0, which caps websockets at <16, while the Airflow constraints pin
+# websockets==16.1.1, and no supabase release lifts that cap. Nothing here needs it: the only
+# part of Supabase a worker uses is Storage, which `storage3` provides without the rest.

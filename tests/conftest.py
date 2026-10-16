@@ -85,6 +85,18 @@ def json_file(tmp_path: Path, sample_rows) -> Path:
     return path
 
 
+@pytest.fixture
+def local_inputs(tmp_path: Path, monkeypatch):
+    """Let components read the files a test writes into `tmp_path`, as they would from the data directory.
+
+    Components only read from the directories they are configured with, so a test that writes a
+    file and passes its path has to say that this is one of them.
+    """
+    from components.utils import resolve_file
+
+    monkeypatch.setattr(resolve_file, "LOCAL_DIRS", [str(tmp_path)])
+
+
 # --- Cohort fixtures ---------------------------------------------------------------------------
 #
 # Shaped the way the harmonization components expect: a wide export with a column per measurement,

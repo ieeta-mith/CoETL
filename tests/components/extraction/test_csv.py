@@ -63,3 +63,10 @@ def test_a_file_with_no_columns_raises(monkeypatch, tmp_path):
 
     with pytest.raises(pd.errors.EmptyDataError):
         _read(monkeypatch, path)
+
+
+@pytest.mark.parametrize("name", ["/etc/passwd", "/proc/self/environ", "../../etc/passwd"])
+def test_a_file_outside_the_allowed_directories_is_not_read(local_inputs, name):
+    """The file name is a value the workflow carries, so it cannot be a way to read the worker."""
+    with pytest.raises(FileNotFoundError):
+        call_component(csv_component.csv, name)

@@ -54,3 +54,17 @@ def test_rejects_something_that_cannot_be_called():
     """A non-callable is a mistake in the test, and says so rather than failing obscurely."""
     with pytest.raises(TypeError, match="does not expose a callable"):
         call_component("not a component")
+
+
+def test_the_components_under_test_are_the_working_tree_not_a_copy_in_the_image():
+    """The image carries its own copy of the components on the import path; the suite must not meet it.
+
+    pytest puts `airflow/dags` first, which is what makes the working tree win. If that ever stopped
+    being true every test would pass against code nobody had just changed.
+    """
+    from pathlib import Path
+
+    import components
+
+    repo_root = Path(__file__).resolve().parents[1]
+    assert Path(components.__file__).resolve().is_relative_to(repo_root / "airflow" / "dags")

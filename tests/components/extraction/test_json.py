@@ -11,6 +11,8 @@ from conftest import call_component
 
 pytest.importorskip("airflow.sdk", reason="Airflow is not installed in this environment")
 
+pytestmark = pytest.mark.usefixtures("local_inputs")
+
 from components.extraction.json import json as json_task  # noqa: E402
 
 
@@ -75,3 +77,9 @@ def test_the_task_is_importable_under_the_name_the_compiler_emits():
     module = importlib.import_module("components.extraction.json")
 
     assert hasattr(module.json, "function")
+
+
+@pytest.mark.parametrize("source", ["/etc/passwd", "/proc/self/environ", "../../etc/passwd"])
+def test_a_file_outside_the_allowed_directories_is_not_read(source):
+    with pytest.raises(ValueError, match="JSON file not found"):
+        call_component(json_task, source)

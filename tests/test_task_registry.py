@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from api.utils.dag_factory import render_dag
+from api.utils.task_catalog import COMPONENTS, normalise
 
 pytest.importorskip("airflow.sdk", reason="Airflow is not installed in this environment")
 
@@ -102,6 +103,20 @@ def test_the_whole_registry_was_read():
     assert all(entry["fields"] for entry in ENTRIES)
     # Every field carries a default value, so a field the name pattern missed shows up here.
     assert all(len(entry["fields"]) == entry["value_count"] for entry in ENTRIES)
+
+
+def test_the_apis_allow_list_is_exactly_what_the_editor_offers():
+    """The API accepts a workflow only if every task is on its list, so the list has to be the registry.
+
+    A component missing from the list cannot be submitted from the editor; one on the list that the
+    editor does not offer is something the API accepts and nobody can build.
+    """
+    offered = {
+        (normalise(entry["type"]), normalise(entry["subtype"]), normalise(entry["label"]))
+        for entry in ENTRIES
+    }
+    assert offered - set(COMPONENTS) == set(), "offered by the editor, refused by the API"
+    assert set(COMPONENTS) - offered == set(), "accepted by the API, not offered by the editor"
 
 
 def test_no_two_entries_compile_to_the_same_component():
