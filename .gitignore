@@ -14,8 +14,10 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
+# Python's own lib directories, at the top of the repository: unanchored they also swallowed
+# frontend/src/lib, where the web application's helpers live.
+/lib/
+/lib64/
 parts/
 sdist/
 var/
