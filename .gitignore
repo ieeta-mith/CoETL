@@ -187,6 +187,8 @@ out/
 .yarn/
 *.tsbuildinfo
 next-env.d.ts
+# Written into the frontend by `next dev`.
+/frontend/AGENTS.md
 .eslintcache
 coverage/
 npm-debug.log*
