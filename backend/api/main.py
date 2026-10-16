@@ -15,6 +15,7 @@ from api.config import Settings, get_settings
 from api.routes import auth, workflows
 from api.services.gotrue import GoTrueClient
 from api.services.storage import UploadStorage
+from api.services.workflows import WorkflowStore
 from api.utils.airflow_api import AirflowAPIError, build_client
 from api.utils.body_limit import BodySizeLimitMiddleware
 from api.utils.db_hosts import DatabaseHostPolicy
@@ -47,12 +48,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.airflow = build_client(settings)
         app.state.gotrue = GoTrueClient(settings.auth_api_base, settings.supabase_anon_key)
         app.state.storage = UploadStorage(settings.supabase_url, settings.supabase_anon_key)
+        app.state.workflows = WorkflowStore(settings.supabase_url, settings.supabase_anon_key)
         try:
             yield
         finally:
             await app.state.airflow.aclose()
             await app.state.gotrue.aclose()
             await app.state.storage.aclose()
+            await app.state.workflows.aclose()
 
     # The interactive docs are off unless asked for: they publish the shape of every endpoint,
     # and nothing outside development needs them.
@@ -73,7 +76,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(
         BodySizeLimitMiddleware,
         default_limit=DEFAULT_BODY_LIMIT,
-        path_limits={"/api/workflows/file_input": MAX_UPLOAD_REQUEST_BYTES},
+        path_limits={
+            "/api/workflows/file_input": MAX_UPLOAD_REQUEST_BYTES,
+            # A workflow file is small; the allowance is for its multipart framing.
+            "/api/workflows/upload": 2 * 1024 * 1024,
+        },
     )
 
     # An empty allow-list means no cross-origin request is permitted, so the middleware is left

@@ -6,53 +6,95 @@ own namespace, and an upload lands under that user's own folder.
 
 from __future__ import annotations
 
+import json
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 from starlette.datastructures import UploadFile
 
 from api.schemas.workflow import WorkflowAirflow
 from api.services.storage import StorageError, UploadStorage
+from api.services.workflows import StoreError, WorkflowExists, WorkflowNotFound, WorkflowStore
 from api.utils.auth import CurrentUser, get_current_user
 from api.utils.connections import ConnectionRejected
 from api.utils.connections import prepare as prepare_connections
-from api.utils.dag_factory import DagValidationError, generate_dag
+from api.utils.dag_factory import DagValidationError, build_dag_id, generate_dag, remove_dag, render_dag
 from api.utils.uploads import MAX_UPLOAD_BYTES, UploadRejected, validate_filename
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
 
+# How many names a copy tries ("<name> copy", "<name> copy 2", ...) before giving up.
+MAX_COPY_ATTEMPTS = 50
+
 
 def get_storage(request: Request) -> UploadStorage:
     return request.app.state.storage
 
 
-@router.post("/new")
-async def submit_workflow(
-    workflow: WorkflowAirflow,
-    request: Request,
-    current_user: CurrentUser = Depends(get_current_user),
-) -> dict[str, str]:
-    """Compile a workflow into a DAG in the caller's namespace.
+SLUG = Path(pattern=r"^[a-z0-9_]{1,100}$", description="The workflow's name as it appears in its DAG id")
 
-    The same name from the same user replaces the earlier DAG; another user's is never touched,
-    since the user id is part of the DAG's id and of the path it is written to.
+# What an uploaded workflow file may weigh: far more than any real workflow, far less than a problem.
+MAX_WORKFLOW_FILE_BYTES = 1024 * 1024
 
-    Database connections are taken out of the workflow first and stored with Airflow under the
-    caller's own ids, so no host, login or password is written into the DAG.
+
+def get_store(request: Request) -> WorkflowStore:
+    return request.app.state.workflows
+
+
+def _definition(workflow: dict) -> dict:
+    """What is stored of a workflow: everything but its name, which has a column of its own."""
+    return {key: value for key, value in workflow.items() if key != "dag_id"}
+
+
+def _slug_of(name: str) -> str:
+    try:
+        return build_dag_id(name)
+    except DagValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+
+
+def _summary(row: dict) -> dict:
+    return {key: row.get(key) for key in ("id", "name", "slug", "status", "created_at", "last_edit", "last_run")}
+
+
+def _detail(row: dict) -> dict:
+    definition = row.get("definition") or {}
+    return {
+        **_summary(row),
+        "schedule": definition.get("schedule"),
+        "start_date": definition.get("start_date"),
+        "tasks": definition.get("tasks", []),
+    }
+
+
+async def _prepare(request: Request, user: CurrentUser, workflow: dict) -> tuple[dict, list]:
+    """Validate a workflow and take its connection details out, without changing anything.
+
+    Nothing is stored or written before this has accepted the workflow, so a workflow that is going
+    to be refused leaves no trace.
     """
     state = request.app.state
-
     try:
         # Resolving a host name blocks, so this runs off the event loop.
         redacted, connections = await run_in_threadpool(
-            prepare_connections, workflow.model_dump(), current_user.id, state.database_hosts
+            prepare_connections, workflow, user.id, state.database_hosts
         )
+        await run_in_threadpool(render_dag, redacted, user.id)
     except ConnectionRejected as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except DagValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    return redacted, connections
 
+
+async def _publish(request: Request, user: CurrentUser, redacted: dict, connections: list) -> str:
+    """Store the workflow's connections with Airflow and write its DAG. Returns the DAG's id."""
+    state = request.app.state
     for connection in connections:
         await state.airflow.upsert_connection(
             connection.connection_id,
@@ -63,18 +105,234 @@ async def submit_workflow(
             password=connection.password,
         )
         logger.info("Stored database connection %s", connection.connection_id)
-
     try:
-        dag_id = await run_in_threadpool(
-            lambda: generate_dag(redacted, current_user.id, output_dir=state.settings.dag_output_dir)
+        return await run_in_threadpool(
+            lambda: generate_dag(redacted, user.id, output_dir=state.settings.dag_output_dir)
         )
-    except DagValidationError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     except OSError as exc:
-        logger.error("Could not write a DAG for user %s: %s", current_user.id, type(exc).__name__)
+        logger.error("Could not write a DAG for user %s: %s", user.id, type(exc).__name__)
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not save the workflow") from exc
 
-    return {"status": "success", "message": "Workflow compiled", "dag_id": dag_id}
+
+async def _create(request: Request, user: CurrentUser, workflow: dict, store: WorkflowStore) -> dict:
+    """Save a new workflow and compile it. A name the user already has is refused first."""
+    name = workflow["dag_id"].strip()
+    slug = _slug_of(name)
+    workflow = {**workflow, "dag_id": name}
+    redacted, connections = await _prepare(request, user, workflow)
+
+    try:
+        row = await store.create(user, name, slug, _definition(redacted))
+    except WorkflowExists as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, "You already have a workflow with this name") from exc
+    except StoreError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
+
+    try:
+        dag_id = await _publish(request, user, redacted, connections)
+    except Exception:
+        # The row was made for a workflow that could not be compiled; leave nothing half-saved.
+        try:
+            await store.delete(user, slug)
+        except (WorkflowNotFound, StoreError):
+            logger.error("Could not roll back workflow %s for user %s", slug, user.id)
+        raise
+
+    logger.info("Created workflow %s for user %s", slug, user.id)
+    return {"status": "success", "message": "Workflow compiled", "dag_id": dag_id, "name": name, "slug": slug}
+
+
+@router.get("/all")
+async def list_workflows(
+    current_user: CurrentUser = Depends(get_current_user), store: WorkflowStore = Depends(get_store)
+) -> list[dict]:
+    try:
+        return [_summary(row) for row in await store.list(current_user)]
+    except StoreError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
+
+
+@router.post("/new")
+async def submit_workflow(
+    workflow: WorkflowAirflow,
+    request: Request,
+    current_user: CurrentUser = Depends(get_current_user),
+    store: WorkflowStore = Depends(get_store),
+) -> dict:
+    """Save a new workflow and compile it into a DAG in the caller's namespace.
+
+    Database connections are taken out of the workflow first and stored with Airflow under the
+    caller's own ids, so no host, login or password is written into the DAG or the database.
+    """
+    return await _create(request, current_user, workflow.model_dump(), store)
+
+
+@router.post("/upload")
+async def upload_workflow(
+    request: Request,
+    current_user: CurrentUser = Depends(get_current_user),
+    store: WorkflowStore = Depends(get_store),
+) -> dict:
+    """Save a workflow from a JSON file, as downloaded from another workflow.
+
+    Read by hand, after the caller is authenticated, for the same reason as an input file.
+    """
+    try:
+        form = await request.form(max_files=1, max_fields=1)
+    except Exception as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Expected a multipart upload with one file") from exc
+    file = form.get("file")
+    if not isinstance(file, UploadFile):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Expected a multipart upload with one file")
+    if not (file.filename or "").lower().endswith(".json"):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Only JSON files are accepted")
+
+    content = await file.read(MAX_WORKFLOW_FILE_BYTES + 1)
+    if len(content) > MAX_WORKFLOW_FILE_BYTES:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "File is too large")
+    try:
+        document = json.loads(content.decode("utf-8"))
+        workflow = WorkflowAirflow(**document)
+    except (UnicodeDecodeError, ValueError, TypeError) as exc:
+        # A validation error is worded for the field; it is not given the value that failed.
+        detail = "The file is not a valid workflow"
+        if isinstance(exc, ValidationError):
+            detail = "; ".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors()[:5])
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail) from exc
+
+    return await _create(request, current_user, workflow.model_dump(), store)
+
+
+@router.get("/{slug}")
+async def get_workflow(
+    slug: str = SLUG,
+    current_user: CurrentUser = Depends(get_current_user),
+    store: WorkflowStore = Depends(get_store),
+) -> dict:
+    try:
+        return _detail(await store.get(current_user, slug))
+    except WorkflowNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
+    except StoreError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
+
+
+@router.put("/{slug}")
+async def update_workflow(
+    workflow: WorkflowAirflow,
+    request: Request,
+    slug: str = SLUG,
+    current_user: CurrentUser = Depends(get_current_user),
+    store: WorkflowStore = Depends(get_store),
+) -> dict:
+    """Replace a workflow's tasks and recompile it. A workflow keeps the name it was made with."""
+    if _slug_of(workflow.dag_id.strip()) != slug:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "A workflow cannot be renamed")
+
+    body = workflow.model_dump()
+    redacted, connections = await _prepare(request, current_user, body)
+    try:
+        row = await store.update(current_user, slug, _definition(redacted))
+    except WorkflowNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
+    except StoreError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
+
+    # Compiled under the name it was saved with, so the DAG and the row never disagree about it.
+    dag_id = await _publish(request, current_user, {**redacted, "dag_id": row["name"]}, connections)
+    logger.info("Updated workflow %s for user %s", slug, current_user.id)
+    return {"status": "success", "message": "Workflow compiled", "dag_id": dag_id, "name": row["name"], "slug": slug}
+
+
+@router.delete("/{slug}")
+async def delete_workflow(
+    request: Request,
+    slug: str = SLUG,
+    current_user: CurrentUser = Depends(get_current_user),
+    store: WorkflowStore = Depends(get_store),
+) -> dict[str, str]:
+    """Delete a workflow and its DAG.
+
+    The DAG goes first. A workflow that is deleted but whose DAG stays would keep running on its
+    schedule, so if the file cannot be removed the workflow is kept and the call fails.
+    """
+    try:
+        await store.get(current_user, slug)
+    except WorkflowNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
+    except StoreError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
+
+    try:
+        await run_in_threadpool(
+            remove_dag, slug, current_user.id, output_dir=request.app.state.settings.dag_output_dir
+        )
+    except OSError as exc:
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not remove the workflow's DAG") from exc
+
+    try:
+        await store.delete(current_user, slug)
+    except WorkflowNotFound:
+        pass
+    except StoreError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
+
+    logger.info("Deleted workflow %s for user %s", slug, current_user.id)
+    return {"status": "success", "message": "Workflow deleted"}
+
+
+@router.post("/{slug}/copy")
+async def copy_workflow(
+    request: Request,
+    slug: str = SLUG,
+    current_user: CurrentUser = Depends(get_current_user),
+    store: WorkflowStore = Depends(get_store),
+) -> dict:
+    """Save a copy of a workflow under a new name: "<name> copy", then "<name> copy 2", and so on."""
+    try:
+        row = await store.get(current_user, slug)
+    except WorkflowNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
+    except StoreError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
+
+    # The stored definition is not trusted because it was stored: it is checked as a submission is.
+    try:
+        original = WorkflowAirflow(**{**(row.get("definition") or {}), "dag_id": row["name"]}).model_dump()
+    except ValidationError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "This workflow can no longer be copied as it stands"
+        ) from exc
+
+    for attempt in range(1, MAX_COPY_ATTEMPTS + 1):
+        suffix = " copy" if attempt == 1 else f" copy {attempt}"
+        name = row["name"][: 100 - len(suffix)] + suffix
+        try:
+            return await _create(request, current_user, {**original, "dag_id": name}, store)
+        except HTTPException as exc:
+            if exc.status_code != status.HTTP_409_CONFLICT:
+                raise
+    raise HTTPException(status.HTTP_409_CONFLICT, "Too many copies of this workflow already exist")
+
+
+@router.get("/{slug}/download")
+async def download_workflow(
+    slug: str = SLUG,
+    current_user: CurrentUser = Depends(get_current_user),
+    store: WorkflowStore = Depends(get_store),
+) -> JSONResponse:
+    """The workflow as a JSON document that can be uploaded again. Connection details are not in it."""
+    try:
+        row = await store.get(current_user, slug)
+    except WorkflowNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
+    except StoreError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
+
+    return JSONResponse(
+        {"dag_id": row["name"], **(row.get("definition") or {})},
+        headers={"Content-Disposition": f'attachment; filename="{slug}.json"'},
+    )
 
 
 @router.post("/file_input")

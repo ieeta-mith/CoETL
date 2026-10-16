@@ -8,9 +8,14 @@ export default function HomePage() {
         <p className="mb-8 text-lg opacity-80">
           A collaborative platform for ETL processes and data analysis.
         </p>
-        <Link href="/workflow/editor" className="btn btn-primary">
-          Create a workflow
-        </Link>
+        <div className="flex justify-center gap-3">
+          <Link href="/dashboard" className="btn btn-primary">
+            Your workflows
+          </Link>
+          <Link href="/workflow/editor" className="btn btn-soft btn-primary">
+            Create a workflow
+          </Link>
+        </div>
       </div>
     </main>
   );

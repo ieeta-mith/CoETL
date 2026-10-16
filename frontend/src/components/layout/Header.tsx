@@ -15,6 +15,14 @@ export function Header() {
         </Link>
       </div>
 
+      <div className="navbar-center">
+        {isAuthenticated && (
+          <Link href="/dashboard" className="btn btn-ghost">
+            Dashboard
+          </Link>
+        )}
+      </div>
+
       <div className="navbar-end mr-4">
         {loading ? null : !isAuthenticated ? (
           <div className="flex gap-2">

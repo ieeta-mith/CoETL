@@ -33,3 +33,7 @@ python-multipart==0.0.32
 
 # The Supabase Storage client, on its own. Used for uploads, with the caller's own token.
 storage3==2.32.0
+
+# The PostgREST client, on its own: saved workflows are read and written through the REST API as the
+# signed-in user. Same family as storage3 and the same few dependencies. No published advisories.
+postgrest==2.33.0
