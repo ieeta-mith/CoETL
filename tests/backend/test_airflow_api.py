@@ -9,6 +9,7 @@ is required rather than empty.
 from __future__ import annotations
 
 import asyncio
+import logging
 import json
 
 import httpx
@@ -321,3 +322,64 @@ def test_an_airflow_error_does_not_reach_the_caller():
     assert raised.value.status_code == 502
     assert "airflow-db" not in str(raised.value)
     assert "psycopg2" not in str(raised.value)
+
+
+# --- storing a database connection ---------------------------------------------------------
+
+CONNECTION = dict(host="omop.example.org", port=5432, schema="omop", login="loader", password="s3cret-value")
+
+
+def test_a_connection_is_created_with_the_details_it_was_given():
+    client, airflow = build({"POST /api/v2/connections": [httpx.Response(201, json={})]})
+    call(client, client.upsert_connection("user_x__omop", **CONNECTION))
+
+    request = airflow.requests[-1]
+    assert json.loads(request.content) == {
+        "connection_id": "user_x__omop",
+        "conn_type": "postgres",
+        "host": "omop.example.org",
+        "port": 5432,
+        "schema": "omop",
+        "login": "loader",
+        "password": "s3cret-value",
+    }
+
+
+def test_a_connection_that_exists_is_replaced():
+    client, airflow = build(
+        {
+            "POST /api/v2/connections": [httpx.Response(409, json={"detail": "already exists"})],
+            "PATCH /api/v2/connections/user_x__omop": [httpx.Response(200, json={})],
+        }
+    )
+    call(client, client.upsert_connection("user_x__omop", **CONNECTION))
+
+    assert airflow.paths[-2:] == ["POST /api/v2/connections", "PATCH /api/v2/connections/user_x__omop"]
+    assert json.loads(airflow.requests[-1].content)["password"] == "s3cret-value"
+
+
+def test_a_refused_connection_does_not_repeat_what_was_submitted(caplog):
+    """Airflow's validation errors can echo the input, which here is a password."""
+    echoed = httpx.Response(422, json={"detail": [{"msg": "bad", "input": "s3cret-value"}]})
+    client, _ = build({"POST /api/v2/connections": [echoed]})
+
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(AirflowAPIError) as caught:
+            call(client, client.upsert_connection("user_x__omop", **CONNECTION))
+
+    assert "s3cret-value" not in str(caught.value)
+    assert "s3cret-value" not in caplog.text
+    assert caught.value.status_code == 502
+
+
+def test_a_failed_replacement_is_an_error_too(caplog):
+    client, _ = build(
+        {
+            "POST /api/v2/connections": [httpx.Response(409, json={})],
+            "PATCH /api/v2/connections/user_x__omop": [httpx.Response(500, text="s3cret-value in a trace")],
+        }
+    )
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(AirflowAPIError):
+            call(client, client.upsert_connection("user_x__omop", **CONNECTION))
+    assert "s3cret-value" not in caplog.text

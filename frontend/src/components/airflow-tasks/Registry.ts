@@ -171,8 +171,8 @@ export const Registry: TaskRegistry = {
         name: "conn id",
         value: "my_postgres",
         type: "string",
-        placeholder: "Connection identifier",
-        required: false
+        placeholder: "Name this connection goes by in the workflow",
+        required: true
       },
       {
         name: "conn type",
@@ -183,28 +183,28 @@ export const Registry: TaskRegistry = {
       },
       {
         name: "host",
-        value: "postgres",
+        value: "",
         type: "string",
         placeholder: "Database host",
         required: false
       },
       {
         name: "schema",
-        value: "airflow",
+        value: "",
         type: "string",
         placeholder: "Database schema",
         required: false
       },
       {
         name: "login",
-        value: "airflow",
+        value: "",
         type: "string",
         placeholder: "Database username",
         required: false
       },
       {
         name: "password",
-        value: "airflow",
+        value: "",
         type: "string",
         placeholder: "Database password",
         required: false

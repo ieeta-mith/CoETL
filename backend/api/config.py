@@ -10,7 +10,9 @@ container runtime always wins over a file left in the working directory.
 
 from __future__ import annotations
 
+import ipaddress
 import os
+import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from urllib.parse import urlparse
@@ -71,6 +73,38 @@ def parse_origins(raw: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(origins))
 
 
+_HOSTNAME = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$")
+
+
+def parse_database_hosts(raw: str) -> tuple[str, ...]:
+    """Parse the list of database hosts a workflow may connect to.
+
+    Each entry is a host name, an IP address or a network in CIDR form, and nothing else: no
+    wildcard, no scheme, no port, no path. Empty means no database may be reached at all.
+    """
+    entries = []
+    for entry in raw.split(","):
+        item = entry.strip().lower()
+        if not item:
+            continue
+        try:
+            network = ipaddress.ip_network(item, strict=False)
+        except ValueError:
+            network = None
+        if network is not None:
+            # A prefix of zero is "every address", which is a wildcard written in numbers.
+            if network.prefixlen == 0:
+                raise ConfigError("DATABASE_ALLOWED_HOSTS must not allow every address")
+            entries.append(str(network))
+            continue
+        if not _HOSTNAME.fullmatch(item) or ".." in item:
+            raise ConfigError(
+                f"DATABASE_ALLOWED_HOSTS entry {entry.strip()!r} is not a host name, IP address or network"
+            )
+        entries.append(item)
+    return tuple(dict.fromkeys(entries))
+
+
 def parse_url(name: str, raw: str) -> str:
     """Require an absolute http(s) URL, and return it without a trailing slash."""
     parsed = urlparse(raw)
@@ -98,6 +132,9 @@ class Settings:
     dag_output_dir: str = DEFAULT_DAG_OUTPUT_DIR
     cors_allowed_origins: tuple[str, ...] = ()
     log_level: str = "INFO"
+    # The databases a workflow may connect to. Empty means none: a workflow that names a host is
+    # refused until the operator has said that host is one it may reach.
+    database_allowed_hosts: tuple[str, ...] = ()
 
     @property
     def auth_api_base(self) -> str:
@@ -138,6 +175,7 @@ def load_settings() -> Settings:
         # Widening it is a deliberate act of configuration.
         cors_allowed_origins=parse_origins(os.getenv("CORS_ALLOWED_ORIGINS", "")),
         log_level=_optional("LOG_LEVEL", "INFO").upper(),
+        database_allowed_hosts=parse_database_hosts(os.getenv("DATABASE_ALLOWED_HOSTS", "")),
     )
 
 

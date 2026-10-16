@@ -71,8 +71,33 @@ def storage():
     return FakeStorage()
 
 
+class FakeAirflow:
+    """Stands in for the Airflow client: remembers the connections it was asked to store."""
+
+    def __init__(self):
+        self.connections: list[dict] = []
+        self.refuse = False
+
+    async def upsert_connection(self, connection_id, **details):
+        if self.refuse:
+            from api.utils.airflow_api import AirflowAPIError
+
+            raise AirflowAPIError("Could not store the database connection", status_code=502)
+        self.connections.append({"connection_id": connection_id, **details})
+
+    async def aclose(self):
+        pass
+
+
 @pytest.fixture
-def make_client(tmp_path: Path, storage, monkeypatch):
+def airflow(monkeypatch):
+    fake = FakeAirflow()
+    monkeypatch.setattr("api.main.build_client", lambda settings: fake)
+    return fake
+
+
+@pytest.fixture
+def make_client(tmp_path: Path, storage, airflow, monkeypatch):
     monkeypatch.setattr(
         "api.main.UploadStorage",
         lambda base, key: UploadStorage(base, key, transport=httpx.MockTransport(storage)),
@@ -215,7 +240,9 @@ def test_a_component_that_exists_but_is_not_offered_cannot_be_submitted(client, 
 )
 def test_every_component_that_is_offered_can_be_submitted(client, tmp_path, task):
     body = payload()
-    body["tasks"] = [{**task, "config": [], "dependencies": []}]
+    # A connection is named; every other component compiles with no parameters filled in.
+    config = [{"name": "conn id", "value": "omop"}] if task["content"] == "Create connection" else []
+    body["tasks"] = [{**task, "config": config, "dependencies": []}]
 
     response = client.post("/api/workflows/new", json=body, headers=bearer(ALICE))
 
@@ -365,3 +392,146 @@ def test_the_token_is_not_logged(client, storage, caplog):
     with caplog.at_level(logging.DEBUG):
         upload(client)
     assert ALICE not in caplog.text
+
+
+# --- database connections --------------------------------------------------------------------
+
+PASSWORD = "s3cret-value"
+
+
+def connection_task(**overrides):
+    values = {
+        "conn id": "omop",
+        "conn type": "postgres",
+        "host": "10.20.30.40",
+        "schema": "clinical_cdm",
+        "login": "loader",
+        "password": PASSWORD,
+        "port": "5432",
+    }
+    values.update(overrides)
+    return {
+        "id": "connect",
+        "content": "Create connection",
+        "type": "Loading",
+        "subtype": "Postgres",
+        "config": [{"name": name, "value": value, "type": "string"} for name, value in values.items()],
+        "dependencies": [],
+    }
+
+
+def with_connection(**overrides):
+    body = payload()
+    body["tasks"].append(connection_task(**overrides))
+    return body
+
+
+@pytest.fixture
+def db_client(make_client):
+    with make_client(database_allowed_hosts=("10.20.0.0/16",)) as test_client:
+        yield test_client
+
+
+def test_a_connection_is_stored_with_airflow_under_the_callers_own_id(db_client, airflow):
+    response = db_client.post("/api/workflows/new", json=with_connection(), headers=bearer(ALICE))
+
+    assert response.status_code == 200
+    [stored] = airflow.connections
+    assert stored == {
+        "connection_id": f"user_{ALICE_ID.replace('-', '_')}__omop",
+        "host": "10.20.30.40",
+        "port": 5432,
+        "schema": "clinical_cdm",
+        "login": "loader",
+        "password": PASSWORD,
+    }
+
+
+def test_nothing_of_the_connection_is_written_into_the_dag_or_answered(db_client, tmp_path):
+    response = db_client.post("/api/workflows/new", json=with_connection(), headers=bearer(ALICE))
+
+    source = dag_files(tmp_path)[0].read_text()
+    for secret in (PASSWORD, "loader", "10.20.30.40", "clinical_cdm"):
+        assert secret not in source, secret
+        assert secret not in response.text, secret
+    assert "conn_id='omop'" in source and f"USER_ID = '{ALICE_ID}'" in source
+    assert "user_id=USER_ID" in source
+
+
+def test_two_users_naming_a_connection_alike_store_two_connections(db_client, airflow):
+    db_client.post("/api/workflows/new", json=with_connection(), headers=bearer(ALICE))
+    db_client.post("/api/workflows/new", json=with_connection(host="10.20.30.41"), headers=bearer(BOB))
+
+    ids = [c["connection_id"] for c in airflow.connections]
+    assert len(set(ids)) == 2
+    assert ids[0].startswith(f"user_{ALICE_ID.replace('-', '_')}__") and ids[1].startswith(f"user_{BOB_ID.replace('-', '_')}__")
+
+
+def test_a_template_with_a_blank_connection_compiles_and_stores_nothing(db_client, airflow, tmp_path):
+    body = with_connection(host="", schema="", login="", password="")
+    assert db_client.post("/api/workflows/new", json=body, headers=bearer(ALICE)).status_code == 200
+    assert airflow.connections == [] and len(dag_files(tmp_path)) == 1
+
+
+@pytest.mark.parametrize("host", ["10.99.0.1", "203.0.113.9", "127.0.0.1", "169.254.169.254", "localhost"])
+def test_a_host_that_is_not_allowed_is_refused_and_nothing_is_stored_or_written(db_client, airflow, tmp_path, host):
+    response = db_client.post("/api/workflows/new", json=with_connection(host=host), headers=bearer(ALICE))
+
+    assert response.status_code == 422
+    assert airflow.connections == [] and dag_files(tmp_path) == []
+    assert PASSWORD not in response.text
+
+
+def test_with_no_list_configured_no_database_can_be_named(make_client, airflow, tmp_path):
+    with make_client() as test_client:
+        response = test_client.post("/api/workflows/new", json=with_connection(), headers=bearer(ALICE))
+    assert response.status_code == 422 and airflow.connections == [] and dag_files(tmp_path) == []
+
+
+def test_a_half_filled_connection_is_refused(db_client, airflow, tmp_path):
+    response = db_client.post("/api/workflows/new", json=with_connection(password=""), headers=bearer(ALICE))
+    assert response.status_code == 422 and "password" in response.json()["detail"]
+    assert airflow.connections == [] and dag_files(tmp_path) == []
+
+
+def test_when_airflow_cannot_store_it_nothing_is_written(db_client, airflow, tmp_path):
+    airflow.refuse = True
+    response = db_client.post("/api/workflows/new", json=with_connection(), headers=bearer(ALICE))
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Could not store the database connection"}
+    assert dag_files(tmp_path) == [] and PASSWORD not in response.text
+
+
+def test_connections_need_a_signed_in_user(db_client, airflow):
+    assert db_client.post("/api/workflows/new", json=with_connection()).status_code == 401
+    assert airflow.connections == []
+
+
+def test_the_credentials_are_never_logged(db_client, caplog):
+    with caplog.at_level(logging.DEBUG):
+        db_client.post("/api/workflows/new", json=with_connection(), headers=bearer(ALICE))
+        db_client.post("/api/workflows/new", json=with_connection(host="203.0.113.9"), headers=bearer(ALICE))
+    for secret in (PASSWORD, "loader"):
+        assert secret not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        {"id": "conn", "content": "Create connection", "type": "Loading", "subtype": "Postgres", "config": [{"name": "conn id", "value": "omop"}]},
+        {"id": "table", "content": "Create table", "type": "Loading", "subtype": "Postgres", "config": []},
+        {"id": "write", "content": "Write to DB", "type": "Loading", "subtype": "Postgres", "config": []},
+    ],
+)
+def test_each_database_task_is_given_the_callers_id(client, tmp_path, task):
+    """They look up the user's own connection, so a task that was not told who it runs for cannot."""
+    body = payload()
+    body["tasks"] = [{**task, "dependencies": []}]
+
+    assert client.post("/api/workflows/new", json=body, headers=bearer(ALICE)).status_code == 200
+
+    call_line = next(
+        line for line in dag_files(tmp_path)[0].read_text().splitlines() if f".override(task_id='{task['id']}')" in line
+    )
+    assert "user_id=USER_ID" in call_line

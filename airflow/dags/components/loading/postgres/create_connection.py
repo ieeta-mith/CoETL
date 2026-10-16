@@ -1,48 +1,44 @@
-"""Register a PostgreSQL connection in Airflow for later components to use by id."""
+"""Check that a database connection the workflow refers to exists, and pass its name on.
+
+The connection itself - host, database, login and password - is not created here. It is stored when
+the workflow is submitted, by the API, so that those details are never written into the workflow
+or the DAG file, and a task cannot write to the orchestrator's own database in any case.
+"""
 
 from __future__ import annotations
 
-from airflow.models import Connection
-from airflow.sdk import task
-from airflow.settings import Session
+from typing import Optional
+
+from airflow.exceptions import AirflowNotFoundException
+from airflow.sdk import BaseHook, task
+
+from components.utils.connections import scoped_connection_id
+
+SUPPORTED_TYPE = "postgres"
 
 
 @task
-def create_connection(
-    login: str,
-    password: str,
-    conn_id: str = "my_postgres",
-    conn_type: str = "postgres",
-    host: str = "postgres",
-    schema: str = "airflow",
-    port: int = 5432,
-) -> str:
-    """Create a PostgreSQL connection in Airflow if one with this id doesn't already exist.
+def create_connection(conn_id: str = "my_postgres", user_id: Optional[str] = None) -> str:
+    """Confirm the caller's PostgreSQL connection exists.
 
     Args:
-        login: Database username.
-        password: Database password.
-        conn_id: Airflow connection id to create or reuse.
-        conn_type: Airflow connection type.
-        host: Database host.
-        schema: Database name.
-        port: Database port.
+        conn_id: The connection's name, as the workflow gave it.
+        user_id: Owning user id; connections are looked up under the user's own ids only.
 
     Returns:
-        The connection id, for downstream components to reference.
-    """
-    session = Session()
-    try:
-        existing = session.query(Connection).filter(Connection.conn_id == conn_id).first()
-        if existing:
-            return conn_id
+        The connection's name, for downstream components to reference.
 
-        session.add(
-            Connection(
-                conn_id=conn_id, conn_type=conn_type, host=host, schema=schema, login=login, password=password, port=port
-            )
-        )
-        session.commit()
-        return conn_id
-    finally:
-        session.close()
+    Raises:
+        ValueError: If the user has no such connection, or it is not a PostgreSQL one.
+    """
+    try:
+        connection = BaseHook.get_connection(scoped_connection_id(user_id, conn_id))
+    except AirflowNotFoundException:
+        raise ValueError(
+            f"There is no connection named '{conn_id}'. Fill in its host, database, login and "
+            "password, and submit the workflow again."
+        ) from None
+
+    if connection.conn_type != SUPPORTED_TYPE:
+        raise ValueError(f"Connection '{conn_id}' is not a PostgreSQL connection")
+    return conn_id

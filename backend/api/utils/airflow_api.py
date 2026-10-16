@@ -133,6 +133,39 @@ class AirflowClient:
             raise AirflowAPIError("Airflow request failed", status_code=status)
         return response.json()
 
+    async def upsert_connection(
+        self,
+        connection_id: str,
+        *,
+        host: str,
+        port: int,
+        schema: str,
+        login: str,
+        password: str,
+        conn_type: str = "postgres",
+    ) -> None:
+        """Create a connection, or replace it if one with this id exists.
+
+        Airflow stores the password encrypted and returns it masked. Its error answers for this
+        endpoint can repeat what was submitted, so they are never logged or passed on: the status
+        is all that is kept.
+        """
+        body = {
+            "connection_id": connection_id,
+            "conn_type": conn_type,
+            "host": host,
+            "port": port,
+            "schema": schema,
+            "login": login,
+            "password": password,
+        }
+        response = await self._request("POST", "/connections", json=body)
+        if response.status_code == 409:
+            response = await self._request("PATCH", f"/connections/{connection_id}", json=body)
+        if response.status_code >= 400:
+            logger.error("Airflow refused to store a connection (%s)", response.status_code)
+            raise AirflowAPIError("Could not store the database connection", status_code=502)
+
     async def get_dag(self, dag_id: str) -> dict:
         """Fetch a DAG's metadata."""
         return await self._json("GET", f"/dags/{dag_id}")
