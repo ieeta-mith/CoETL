@@ -185,3 +185,48 @@ def test_the_worker_token_is_written_without_passing_through_a_command():
     """The token goes in through the environment, not into text a shell or awk would interpret."""
     text = WORKER_TOKEN_SCRIPT.read_text(encoding="utf-8")
     assert 'ENVIRON["TOKEN"]' in text
+
+
+# --- workflows -------------------------------------------------------------------------------
+
+
+def _all_sql() -> str:
+    return "\n".join(sql(path) for path in MIGRATIONS)
+
+
+def test_workflows_are_readable_and_writable_only_by_their_owner():
+    text = _all_sql()
+    policies = [p for p in _policies(text) if re.search(r"ON\s+public\.workflows", p, flags=re.IGNORECASE)]
+    assert {re.search(r"FOR\s+(\w+)", p, flags=re.IGNORECASE).group(1).upper() for p in policies} == {
+        "SELECT", "INSERT", "UPDATE", "DELETE",
+    }
+    for policy in policies:
+        assert re.search(r"TO\s+authenticated", policy, flags=re.IGNORECASE), policy[:80]
+        assert "user_id = (SELECT auth.uid())" in policy, policy[:80]
+
+
+def test_a_user_cannot_choose_the_columns_that_make_a_row_theirs_after_the_fact():
+    """INSERT and UPDATE are granted by column: the id, the owner and the creation time are not open."""
+    text = _all_sql()
+    insert = re.search(r"GRANT\s+INSERT\s*\(([^)]*)\)\s+ON\s+public\.workflows", text, flags=re.IGNORECASE)
+    update = re.search(r"GRANT\s+UPDATE\s*\(([^)]*)\)\s+ON\s+public\.workflows", text, flags=re.IGNORECASE)
+    assert insert and update
+    assert "user_id" in insert.group(1)
+    for forbidden in ("id", "user_id", "created_at", "slug"):
+        assert forbidden not in [c.strip() for c in update.group(1).split(",")], forbidden
+    assert not re.search(r"GRANT\s+(ALL|UPDATE|INSERT)\s+ON\s+(TABLE\s+)?public\.workflows", text, flags=re.IGNORECASE)
+
+
+def test_what_can_be_stored_in_a_workflow_is_bounded_whoever_stores_it():
+    text = _all_sql()
+    assert re.search(r"octet_length\(definition::text\)\s*<=\s*1000000", text)
+    assert re.search(r"char_length\(name\)\s+BETWEEN\s+1\s+AND\s+100", text)
+    assert re.search(r"slug\s+~\s+'\^\[a-z0-9_\]\{1,100\}\$'", text)
+
+
+def test_two_names_that_build_the_same_dag_id_cannot_both_exist_for_one_user():
+    assert re.search(r"UNIQUE\s*\(user_id,\s*slug\)", _all_sql())
+
+
+def test_a_users_workflows_go_with_the_user():
+    assert re.search(r"user_id\s+uuid\s+NOT\s+NULL\s+REFERENCES\s+public\.profiles\s*\(id\)\s+ON\s+DELETE\s+CASCADE", _all_sql())
