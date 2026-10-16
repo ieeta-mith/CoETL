@@ -1,84 +1,102 @@
-"""Behavioural tests for the create_connection loading component.
+"""Behavioural tests for the create_connection component.
 
-Airflow's own connection store is a SQLAlchemy-mapped table (``airflow.models.Connection``)
-reached through ``airflow.settings.Session``. Rather than requiring a fully migrated Airflow
-metadata database, these tests point that session at a throwaway SQLite database holding just the
-one table the component touches.
+The component checks that the user's connection exists and is a PostgreSQL one; the connection is
+stored when the workflow is submitted. The lookup is faked at the hook, since a real one goes through
+Airflow's execution API.
 """
 
 from __future__ import annotations
 
 import pytest
-import sqlalchemy
-from sqlalchemy.orm import sessionmaker
 
 from conftest import call_component
 
 pytest.importorskip("airflow.sdk", reason="Airflow is not installed in this environment")
 
-from airflow.models import Connection  # noqa: E402
+from airflow.exceptions import AirflowNotFoundException  # noqa: E402
 
 import components.loading.postgres.create_connection as create_connection_module  # noqa: E402
 from components.loading.postgres.create_connection import create_connection  # noqa: E402
 
+USER = "3f0a1c22-9b41-4d0e-8a77-2c1f5b6e0a19"
+OTHER = "11111111-2222-3333-4444-555555555555"
+
+
+class FakeConnection:
+    def __init__(self, conn_type="postgres"):
+        self.conn_type = conn_type
+
 
 @pytest.fixture
-def fake_session_factory(tmp_path, monkeypatch):
-    engine = sqlalchemy.create_engine(f"sqlite:///{tmp_path / 'connections.db'}")
-    Connection.metadata.create_all(bind=engine, tables=[Connection.__table__])
-    factory = sessionmaker(bind=engine)
-    monkeypatch.setattr(create_connection_module, "Session", factory)
-    return factory
+def store(monkeypatch):
+    """Airflow's connection store: ids to connections, and a record of what was asked for."""
+    connections: dict[str, FakeConnection] = {}
+    asked: list[str] = []
+
+    class FakeHook:
+        @staticmethod
+        def get_connection(conn_id):
+            asked.append(conn_id)
+            if conn_id not in connections:
+                raise AirflowNotFoundException("The conn_id isn't defined")
+            return connections[conn_id]
+
+    monkeypatch.setattr(create_connection_module, "BaseHook", FakeHook)
+    return connections, asked
 
 
-def test_creates_a_connection_with_the_given_fields(fake_session_factory):
-    result = call_component(
-        create_connection,
-        login="scott",
-        password="tiger",
-        conn_id="warehouse",
-        conn_type="postgres",
-        host="warehouse.internal",
-        schema="analytics",
-        port=5433,
-    )
-
-    assert result == "warehouse"
-
-    session = fake_session_factory()
-    try:
-        stored = session.query(Connection).filter(Connection.conn_id == "warehouse").one()
-        assert stored.login == "scott"
-        assert stored.host == "warehouse.internal"
-        assert stored.schema == "analytics"
-        assert stored.port == 5433
-    finally:
-        session.close()
+def scoped(user, name):
+    return f"user_{user.replace('-', '_')}__{name}"
 
 
-def test_uses_local_dev_defaults_when_only_credentials_are_given(fake_session_factory):
-    call_component(create_connection, login="airflow", password="airflow", conn_id="default_style")
+def test_it_returns_the_name_of_a_connection_the_user_has(store):
+    connections, _ = store
+    connections[scoped(USER, "warehouse")] = FakeConnection()
 
-    session = fake_session_factory()
-    try:
-        stored = session.query(Connection).filter(Connection.conn_id == "default_style").one()
-        assert stored.host == "postgres"
-        assert stored.schema == "airflow"
-        assert stored.port == 5432
-    finally:
-        session.close()
+    assert call_component(create_connection, conn_id="warehouse", user_id=USER) == "warehouse"
 
 
-def test_is_idempotent_for_an_existing_conn_id(fake_session_factory):
-    call_component(create_connection, login="original", password="original-pw", conn_id="dup")
-    result = call_component(create_connection, login="different", password="different-pw", conn_id="dup")
+def test_it_looks_only_under_the_users_own_id(store):
+    connections, asked = store
+    connections[scoped(USER, "warehouse")] = FakeConnection()
 
-    assert result == "dup"
+    call_component(create_connection, conn_id="warehouse", user_id=USER)
 
-    session = fake_session_factory()
-    try:
-        # The second call must not have overwritten the original credentials.
-        stored = session.query(Connection).filter(Connection.conn_id == "dup").one()
-        assert stored.login == "original"
-    finally:
-        session.close()
+    assert asked == [scoped(USER, "warehouse")]
+
+
+def test_a_connection_another_user_made_is_not_found(store):
+    connections, _ = store
+    connections[scoped(OTHER, "warehouse")] = FakeConnection()
+
+    with pytest.raises(ValueError, match="There is no connection named 'warehouse'"):
+        call_component(create_connection, conn_id="warehouse", user_id=USER)
+
+
+@pytest.mark.parametrize("conn_id", ["postgres_default", "airflow_db", "my_postgres"])
+def test_a_connection_the_operator_configured_cannot_be_named(store, conn_id):
+    connections, _ = store
+    connections[conn_id] = FakeConnection()  # exists in the store, under its own unscoped id
+
+    with pytest.raises(ValueError, match="There is no connection named"):
+        call_component(create_connection, conn_id=conn_id, user_id=USER)
+
+
+def test_a_connection_that_is_not_postgres_is_refused(store):
+    connections, _ = store
+    connections[scoped(USER, "other")] = FakeConnection(conn_type="mysql")
+
+    with pytest.raises(ValueError, match="not a PostgreSQL connection"):
+        call_component(create_connection, conn_id="other", user_id=USER)
+
+
+def test_the_error_does_not_reveal_the_scoped_id(store):
+    with pytest.raises(ValueError) as caught:
+        call_component(create_connection, conn_id="warehouse", user_id=USER)
+    assert USER not in str(caught.value) and "user_" not in str(caught.value)
+
+
+@pytest.mark.parametrize("user_id", [None, "", "../x"])
+def test_it_refuses_to_run_without_a_user(store, user_id):
+    with pytest.raises(ValueError, match="belongs to a user"):
+        call_component(create_connection, conn_id="warehouse", user_id=user_id)

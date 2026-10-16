@@ -17,6 +17,7 @@ from api.services.gotrue import GoTrueClient
 from api.services.storage import UploadStorage
 from api.utils.airflow_api import AirflowAPIError, build_client
 from api.utils.body_limit import BodySizeLimitMiddleware
+from api.utils.db_hosts import DatabaseHostPolicy
 from api.utils.uploads import MAX_UPLOAD_REQUEST_BYTES
 
 logger = logging.getLogger(__name__)
@@ -65,6 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/openapi.json" if docs_enabled else None,
     )
     app.state.settings = settings
+    app.state.database_hosts = DatabaseHostPolicy(settings.database_allowed_hosts)
 
     # A body is refused once it passes what its route allows, before the route reads it. Every
     # route takes a small JSON document except the one that takes a file.

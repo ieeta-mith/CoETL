@@ -133,3 +133,35 @@ def test_settings_can_be_built_directly():
     )
     assert settings.cors_allowed_origins == ()
     assert "secret" not in repr(settings)
+
+
+# --- the databases a workflow may reach ------------------------------------------------------
+
+from api.config import parse_database_hosts  # noqa: E402
+
+
+def test_no_database_may_be_reached_until_the_operator_says_so(env):
+    env.delenv("DATABASE_ALLOWED_HOSTS", raising=False)
+    assert load_settings().database_allowed_hosts == ()
+
+
+def test_names_addresses_and_networks_are_parsed_and_normalised():
+    assert parse_database_hosts("Omop-DB.example.org, 10.1.0.0/16 , 192.168.1.5,omop-db.example.org,") == (
+        "omop-db.example.org",
+        "10.1.0.0/16",
+        "192.168.1.5/32",
+    )
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["*", "*.example.org", "db.example.org:5432", "postgresql://db", "db/path", "db host", "0.0.0.0/0", "::/0", "db..x", "-db"],
+)
+def test_anything_that_is_not_a_host_address_or_network_is_refused(value):
+    with pytest.raises(ConfigError):
+        parse_database_hosts(value)
+
+
+def test_the_list_is_read_from_the_environment(env):
+    env.setenv("DATABASE_ALLOWED_HOSTS", "omop.example.org,10.9.0.0/16")
+    assert load_settings().database_allowed_hosts == ("omop.example.org", "10.9.0.0/16")

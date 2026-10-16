@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from api.utils.connections import CONSUMED_FIELDS
 from api.utils.dag_factory import render_dag
 from api.utils.task_catalog import COMPONENTS, normalise
 
@@ -41,6 +42,10 @@ ENTRY = re.compile(r'^  "(?P<label>[^"]+)": \{$', re.MULTILINE)
 # line is found as well as one spread over several.
 FIELD_NAME = re.compile(r'(?:^|\{)\s*name:\s*"([^"]+)"', re.MULTILINE)
 FIELD_VALUE = re.compile(r"(?:^|[{,])\s*value:", re.MULTILINE)
+FIELD_DEFAULT = re.compile(r'(?:^|\{)\s*name:\s*"([^"]+)",\s*value:\s*"([^"]*)"', re.MULTILINE)
+
+# A field that holds a credential, by what it is called.
+CREDENTIAL_FIELD = re.compile(r"password|passwd|secret|token|api[ _-]?key|login", re.IGNORECASE)
 
 # Parameters the compiler supplies itself rather than the editor.
 COMPILER_SUPPLIED = {"user_id"}
@@ -66,6 +71,7 @@ def parse_registry(text: str) -> list[dict]:
                 "subtype": subtype.group(1) if subtype else None,
                 "fields": FIELD_NAME.findall(body),
                 "value_count": len(FIELD_VALUE.findall(body)),
+                "defaults": dict(FIELD_DEFAULT.findall(body)),
             }
         )
     return entries
@@ -75,8 +81,18 @@ REGISTRY_TEXT = REGISTRY_FILE.read_text(encoding="utf-8")
 ENTRIES = parse_registry(REGISTRY_TEXT)
 
 
+def consumed_by_the_api(entry: dict) -> frozenset[str]:
+    """The fields of an entry the API takes out of a workflow before it is compiled."""
+    return CONSUMED_FIELDS.get(re.sub(r"[\s-]+", "_", entry["label"]).lower(), frozenset())
+
+
 def compile_entry(entry: dict) -> ast.Module:
-    """What the compiler emits for a workflow of this one task, with every field left empty."""
+    """What the compiler emits for a workflow of this one task, with every field left empty.
+
+    The fields the API consumes - a database connection's host and credentials - never reach the
+    compiler, so they are not offered to it here either.
+    """
+    consumed = consumed_by_the_api(entry)
     workflow = {
         "dag_id": "Registry Check",
         "schedule": None,
@@ -87,7 +103,11 @@ def compile_entry(entry: dict) -> ast.Module:
                 "type": entry["type"],
                 "subtype": entry["subtype"],
                 "content": entry["label"],
-                "config": [{"name": name, "value": ""} for name in entry["fields"]],
+                "config": [
+                    {"name": name, "value": ""}
+                    for name in entry["fields"]
+                    if re.sub(r"[\s-]+", "_", name).lower() not in consumed
+                ],
                 "dependencies": [],
             }
         ],
@@ -117,6 +137,30 @@ def test_the_apis_allow_list_is_exactly_what_the_editor_offers():
     }
     assert offered - set(COMPONENTS) == set(), "offered by the editor, refused by the API"
     assert set(COMPONENTS) - offered == set(), "accepted by the API, not offered by the editor"
+
+
+def test_every_field_the_api_consumes_is_one_the_editor_offers():
+    """The list of consumed fields cannot outlive the fields it names."""
+    for entry in ENTRIES:
+        offered = {re.sub(r"[\s-]+", "_", name).lower() for name in entry["fields"]}
+        assert consumed_by_the_api(entry) <= offered, entry["label"]
+    labels = {re.sub(r"[\s-]+", "_", entry["label"]).lower() for entry in ENTRIES}
+    assert set(CONSUMED_FIELDS) <= labels
+
+
+def test_no_credential_ships_with_a_default_value():
+    """A password, token, key or login pre-filled in the editor is a credential in the repository."""
+    for entry in ENTRIES:
+        for name, default in entry["defaults"].items():
+            if CREDENTIAL_FIELD.search(name):
+                assert default == "", f"{entry['label']}: '{name}' has a default value"
+
+
+def test_no_database_host_or_name_ships_pre_filled():
+    """The defaults used to point at the orchestrator's own database."""
+    connection = next(entry for entry in ENTRIES if entry["label"] == "Create connection")
+    for name in ("host", "schema", "login", "password"):
+        assert connection["defaults"][name] == "", name
 
 
 def test_no_two_entries_compile_to_the_same_component():

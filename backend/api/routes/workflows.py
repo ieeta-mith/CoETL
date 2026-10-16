@@ -9,11 +9,14 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
 from api.schemas.workflow import WorkflowAirflow
 from api.services.storage import StorageError, UploadStorage
 from api.utils.auth import CurrentUser, get_current_user
+from api.utils.connections import ConnectionRejected
+from api.utils.connections import prepare as prepare_connections
 from api.utils.dag_factory import DagValidationError, generate_dag
 from api.utils.uploads import MAX_UPLOAD_BYTES, UploadRejected, validate_filename
 
@@ -27,7 +30,7 @@ def get_storage(request: Request) -> UploadStorage:
 
 
 @router.post("/new")
-def submit_workflow(
+async def submit_workflow(
     workflow: WorkflowAirflow,
     request: Request,
     current_user: CurrentUser = Depends(get_current_user),
@@ -36,12 +39,34 @@ def submit_workflow(
 
     The same name from the same user replaces the earlier DAG; another user's is never touched,
     since the user id is part of the DAG's id and of the path it is written to.
+
+    Database connections are taken out of the workflow first and stored with Airflow under the
+    caller's own ids, so no host, login or password is written into the DAG.
     """
+    state = request.app.state
+
     try:
-        dag_id = generate_dag(
-            workflow.model_dump(),
-            current_user.id,
-            output_dir=request.app.state.settings.dag_output_dir,
+        # Resolving a host name blocks, so this runs off the event loop.
+        redacted, connections = await run_in_threadpool(
+            prepare_connections, workflow.model_dump(), current_user.id, state.database_hosts
+        )
+    except ConnectionRejected as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+
+    for connection in connections:
+        await state.airflow.upsert_connection(
+            connection.connection_id,
+            host=connection.host,
+            port=connection.port,
+            schema=connection.schema,
+            login=connection.login,
+            password=connection.password,
+        )
+        logger.info("Stored database connection %s", connection.connection_id)
+
+    try:
+        dag_id = await run_in_threadpool(
+            lambda: generate_dag(redacted, current_user.id, output_dir=state.settings.dag_output_dir)
         )
     except DagValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc

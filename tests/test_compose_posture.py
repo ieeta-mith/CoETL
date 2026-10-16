@@ -106,3 +106,8 @@ def test_every_variable_the_stack_reads_is_documented(compose_text: str):
     read = set(re.findall(r"(?<!\$)\$\{([A-Za-z_][A-Za-z0-9_]*)", compose_text))
     documented = set(re.findall(r"^([A-Za-z_][A-Za-z0-9_]*)=", ENV_EXAMPLE.read_text(), flags=re.MULTILINE))
     assert not (read - documented), f"read by the stack but not in .env.example: {sorted(read - documented)}"
+
+
+def test_the_api_may_reach_no_database_unless_the_operator_lists_one(parsed: dict):
+    value = parsed["services"]["coetl-api"]["environment"]["DATABASE_ALLOWED_HOSTS"]
+    assert value == "${DATABASE_ALLOWED_HOSTS:-}", "the default must be empty, which allows nothing"
