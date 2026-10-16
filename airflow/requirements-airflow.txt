@@ -27,7 +27,6 @@ pandas
 numpy
 scipy
 scikit-learn
-joblib
 python-dateutil
 
 # --- Extraction components ----------------------------------------------------------------
@@ -44,18 +43,10 @@ openpyxl
 # xml export (file_export.py): pandas' to_xml parses with lxml. In the constraints file.
 lxml
 
-# --- Analysis components: plotting ----------------------------------------------------------
-# Not in the constraints file; pinned here so builds are reproducible.
-matplotlib==3.11.1
-seaborn==0.13.2
-
 # --- Storage --------------------------------------------------------------------------------
 # The Supabase Storage client, on its own: no realtime, no websockets. Not in the constraints file;
 # it adds one package, `deprecation`, and runs on the httpx the constraints already pin.
 storage3==2.32.0
-
-# --- Templating ---------------------------------------------------------------------------
-jinja2
 
 # --- Deliberately NOT installed ---------------------------------------------------------------
 # The notebook-execution stack (papermill, scrapbook, jupyter-client, jupyterlab, notebook,

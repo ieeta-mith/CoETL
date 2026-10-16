@@ -42,7 +42,7 @@ lands.
 ```
 airflow/          Airflow image, entrypoint and DAGs
   dags/
-    components/   ETL / harmonization / analysis components
+    components/   ETL / harmonization components
 backend/api/      FastAPI application
 frontend/         Next.js application
 supabase/         Vendored self-hosted Supabase stack
