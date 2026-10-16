@@ -111,3 +111,8 @@ def test_every_variable_the_stack_reads_is_documented(compose_text: str):
 def test_the_api_may_reach_no_database_unless_the_operator_lists_one(parsed: dict):
     value = parsed["services"]["coetl-api"]["environment"]["DATABASE_ALLOWED_HOSTS"]
     assert value == "${DATABASE_ALLOWED_HOSTS:-}", "the default must be empty, which allows nothing"
+
+
+def test_the_interactive_api_docs_are_off_unless_asked_for(parsed: dict):
+    """The setting is documented, so it has to reach the container, and it has to start closed."""
+    assert parsed["services"]["coetl-api"]["environment"]["API_DOCS_ENABLED"] == "${API_DOCS_ENABLED:-false}"

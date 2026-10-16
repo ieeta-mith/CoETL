@@ -169,6 +169,8 @@ services:
       DATABASE_ALLOWED_HOSTS: ${DATABASE_ALLOWED_HOSTS:-}
       DAG_OUTPUT_DIR: /opt/airflow/dags
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      # The interactive API docs publish the shape of every endpoint, so they are off unless asked for.
+      API_DOCS_ENABLED: ${API_DOCS_ENABLED:-false}
     ports:
       - "${API_BIND_HOST:-127.0.0.1}:${API_PORT:-8000}:8000"
     volumes:

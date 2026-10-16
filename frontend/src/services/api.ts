@@ -44,7 +44,12 @@ class ApiClient {
     if (init.json) headers["Content-Type"] = "application/json";
     if (token) headers.Authorization = `Bearer ${token}`;
 
-    const response = await fetch(`${this.baseURL}${endpoint}`, { method, headers, body: init.body });
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseURL}${endpoint}`, { method, headers, body: init.body });
+    } catch {
+      throw new Error("Could not reach the CoETL API. Check that it is running and that its address is right.");
+    }
 
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
@@ -53,7 +58,12 @@ class ApiClient {
       if (response.status === 401 && token && token === this.token && this.onAuthError) {
         this.onAuthError();
       }
-      throw new Error(describe(data.detail, `Request failed (${response.status})`));
+      // Without an address the request goes to the web server itself, which answers a path it does not
+      // serve with a page, not with the API's JSON. That is a setup mistake, and worth saying so.
+      const fallback = this.baseURL
+        ? `Request failed (${response.status})`
+        : `Request failed (${response.status}). NEXT_PUBLIC_API_URL is not set, so the web app is not talking to the API.`;
+      throw new Error(describe(data.detail, fallback));
     }
     return response;
   }
