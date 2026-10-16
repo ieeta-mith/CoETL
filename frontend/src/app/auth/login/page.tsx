@@ -23,7 +23,7 @@ export default function LoginPage() {
   const { login, isAuthenticated } = useAuth();
 
   useEffect(() => {
-    if (isAuthenticated) router.replace("/");
+    if (isAuthenticated) router.replace("/dashboard");
   }, [isAuthenticated, router]);
 
   // The link in the confirmation email lands here.

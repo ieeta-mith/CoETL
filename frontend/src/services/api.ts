@@ -32,22 +32,19 @@ class ApiClient {
     this.onAuthError = onAuthError;
   }
 
-  private async request<T>(
+  // Sends a request with the signed-in user's token, and ends the session on a 401 that token earned.
+  private async send(
     method: string,
     endpoint: string,
-    body?: unknown,
-    options: RequestOptions = {}
-  ): Promise<T> {
+    init: { body?: BodyInit; json?: boolean },
+    options: RequestOptions
+  ): Promise<Response> {
     const token = options.token ?? this.token;
     const headers: Record<string, string> = {};
-    if (body !== undefined) headers["Content-Type"] = "application/json";
+    if (init.json) headers["Content-Type"] = "application/json";
     if (token) headers.Authorization = `Bearer ${token}`;
 
-    const response = await fetch(`${this.baseURL}${endpoint}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    const response = await fetch(`${this.baseURL}${endpoint}`, { method, headers, body: init.body });
 
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
@@ -58,8 +55,36 @@ class ApiClient {
       }
       throw new Error(describe(data.detail, `Request failed (${response.status})`));
     }
+    return response;
+  }
 
+  private async request<T>(
+    method: string,
+    endpoint: string,
+    body?: unknown,
+    options: RequestOptions = {}
+  ): Promise<T> {
+    const response = await this.send(
+      method,
+      endpoint,
+      { body: body === undefined ? undefined : JSON.stringify(body), json: body !== undefined },
+      options
+    );
     return response.json();
+  }
+
+  // Uploads one file as multipart form data. The browser sets the content type, boundary included.
+  async upload<T = unknown>(endpoint: string, file: File, options: RequestOptions = {}): Promise<T> {
+    const form = new FormData();
+    form.append("file", file);
+    const response = await this.send("POST", endpoint, { body: form }, options);
+    return response.json();
+  }
+
+  // Fetches a file the API serves, to be saved by the browser.
+  async download(endpoint: string, options: RequestOptions = {}): Promise<Blob> {
+    const response = await this.send("GET", endpoint, {}, options);
+    return response.blob();
   }
 
   get<T = unknown>(endpoint: string, options?: RequestOptions) {

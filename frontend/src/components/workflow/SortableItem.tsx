@@ -7,15 +7,17 @@ type Props = {
   item: WorkflowComponent;
   onRemove: (id: string) => void;
   isOverlay?: boolean;
+  readOnly?: boolean;
 };
 
 export const SortableItem: React.FC<Props> = ({
   item,
   onRemove,
   isOverlay = false,
+  readOnly = false,
 }) => {
   const { attributes, listeners, setNodeRef, transform, transition } =
-    useSortable({ id: item.id });
+    useSortable({ id: item.id, disabled: readOnly });
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
@@ -30,7 +32,7 @@ export const SortableItem: React.FC<Props> = ({
       <div className="card-body p-4">
         <div className="mb-2 flex items-start justify-between">
           <div className="text-lg font-semibold">{item.content}</div>
-          {!isOverlay && (
+          {!isOverlay && !readOnly && (
             <div className="flex gap-2">
               <button
                 type="button"

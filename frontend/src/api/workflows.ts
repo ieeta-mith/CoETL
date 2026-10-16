@@ -1,5 +1,6 @@
 import { apiClient } from "@/services/api";
 import type { WorkflowComponent } from "@/components/airflow-tasks/types";
+import type { WorkflowDetail, WorkflowSummary } from "@/types/workflow";
 
 export interface WorkflowSubmission {
   dag_id: string;
@@ -11,6 +12,14 @@ export interface WorkflowSubmission {
     config: { name: string; value: string; type: string; options?: string[] }[];
     dependencies: string[];
   }[];
+}
+
+interface Saved {
+  status: string;
+  message: string;
+  dag_id: string;
+  name: string;
+  slug: string;
 }
 
 // What the API takes. A reference to another task's output is a plain string by the time it is
@@ -34,12 +43,20 @@ export function toSubmission(name: string, items: WorkflowComponent[]): Workflow
   };
 }
 
+const path = (slug: string) => `/api/workflows/${encodeURIComponent(slug)}`;
+
 export const workflowApi = {
-  // Compile a workflow into a DAG for the signed-in user.
-  submitWorkflow(submission: WorkflowSubmission) {
-    return apiClient.post<{ status: string; message: string; dag_id: string }>(
-      "/api/workflows/new",
-      submission
-    );
-  },
+  list: () => apiClient.get<WorkflowSummary[]>("/api/workflows/all"),
+  get: (slug: string) => apiClient.get<WorkflowDetail>(path(slug)),
+
+  // Save a new workflow and compile it. A name the user already has is refused.
+  create: (submission: WorkflowSubmission) => apiClient.post<Saved>("/api/workflows/new", submission),
+
+  // Replace a workflow's tasks and compile it again.
+  update: (slug: string, submission: WorkflowSubmission) => apiClient.put<Saved>(path(slug), submission),
+
+  remove: (slug: string) => apiClient.delete<{ status: string; message: string }>(path(slug)),
+  copy: (slug: string) => apiClient.post<Saved>(`${path(slug)}/copy`),
+  download: (slug: string) => apiClient.download(`${path(slug)}/download`),
+  upload: (file: File) => apiClient.upload<Saved>("/api/workflows/upload", file),
 };

@@ -1,12 +1,14 @@
 "use client";
 
-import { useState } from "react";
-import { Settings } from "lucide-react";
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { ArrowLeft, Settings } from "lucide-react";
 import { WorkflowComponent } from "@/components/airflow-tasks/types";
 import { Registry } from "@/components/airflow-tasks/Registry";
 import { Sidebar } from "@/components/workflow/Sidebar";
 import { WorkflowCanvas } from "@/components/workflow/WorkflowCanvas";
 import { toSubmission, workflowApi } from "@/api/workflows";
+import { hydrateTasks } from "@/lib/hydrate";
 
 // A workflow's name becomes part of the DAG's id, so it is held to what that can carry.
 const NAME_PATTERN = /^[a-zA-Z0-9\s]*$/;
@@ -20,12 +22,45 @@ const nextTaskId = (content: string, taken: Set<string>) => {
   return `${base}_${n}`;
 };
 
-export default function WorkflowEditor() {
+type Notice = { kind: "success" | "error"; message: string };
+
+// Opened with a slug, the editor loads that workflow and saving replaces it; opened without one it
+// starts empty and the first save creates it. Either way the name is fixed once the workflow exists.
+export default function WorkflowEditor({ slug: initialSlug }: { slug?: string }) {
+  const [slug, setSlug] = useState(initialSlug);
   const [workflowItems, setWorkflowItems] = useState<WorkflowComponent[]>([]);
   const [workflowName, setWorkflowName] = useState("");
   const [nameError, setNameError] = useState("");
-  const [compiling, setCompiling] = useState(false);
-  const [result, setResult] = useState<{ kind: "success" | "error"; message: string } | null>(null);
+  const [loading, setLoading] = useState(!!initialSlug);
+  const [loadError, setLoadError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [unavailable, setUnavailable] = useState<string[]>([]);
+
+  const editing = slug !== undefined;
+
+  useEffect(() => {
+    if (!initialSlug) return;
+    let cancelled = false;
+    workflowApi
+      .get(initialSlug)
+      .then((workflow) => {
+        if (cancelled) return;
+        const { items, unavailable: missing } = hydrateTasks(workflow.tasks);
+        setWorkflowName(workflow.name);
+        setWorkflowItems(items);
+        setUnavailable(missing);
+      })
+      .catch((err) => {
+        if (!cancelled) setLoadError(err instanceof Error ? err.message : "Could not load the workflow.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialSlug]);
 
   const addComponent = (content: string) => {
     const taskDef = Registry[content];
@@ -37,7 +72,7 @@ export default function WorkflowEditor() {
       config: taskDef.defaultConfig.map((field) => ({ ...field })),
     };
     setWorkflowItems([...workflowItems, newItem]);
-    setResult(null);
+    setNotice(null);
   };
 
   const changeName = (value: string) => {
@@ -49,67 +84,97 @@ export default function WorkflowEditor() {
     }
   };
 
-  const compile = async () => {
+  const save = async () => {
     if (!workflowName.trim()) {
       setNameError("A workflow name is required.");
       return;
     }
 
-    setCompiling(true);
-    setResult(null);
+    setSaving(true);
+    setNotice(null);
     try {
-      const response = await workflowApi.submitWorkflow(
-        toSubmission(workflowName.trim(), workflowItems)
-      );
-      setResult({ kind: "success", message: `${response.message}: ${response.dag_id}` });
+      const submission = toSubmission(workflowName.trim(), workflowItems);
+      const saved = slug ? await workflowApi.update(slug, submission) : await workflowApi.create(submission);
+      if (!slug) {
+        // Now it exists: the address says so, and the next save replaces it instead of creating it.
+        setSlug(saved.slug);
+        window.history.replaceState(null, "", `/workflow/editor/${saved.slug}`);
+      }
+      setNotice({ kind: "success", message: `${saved.message}: ${saved.dag_id}` });
     } catch (err) {
-      setResult({
-        kind: "error",
-        message: err instanceof Error ? err.message : "Failed to compile the workflow.",
-      });
+      setNotice({ kind: "error", message: err instanceof Error ? err.message : "Failed to compile the workflow." });
     } finally {
-      setCompiling(false);
+      setSaving(false);
     }
   };
+
+  if (loading) {
+    return (
+      <div className="flex h-[calc(100vh-4rem)] flex-1 items-center justify-center">
+        <div className="loading loading-spinner loading-lg"></div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="flex h-[calc(100vh-4rem)] flex-1 flex-col items-center justify-center gap-4 p-4">
+        <div role="alert" className="alert alert-error max-w-lg">
+          <span>{loadError}</span>
+        </div>
+        <Link href="/dashboard" className="btn">
+          Back to your workflows
+        </Link>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-[calc(100vh-4rem)] flex-1 gap-4 p-4">
       <Sidebar onAddComponent={addComponent} />
       <div className="flex flex-1 flex-col gap-4 overflow-hidden">
         <div className="flex items-start justify-between gap-4">
-          <div className="flex flex-col gap-1">
-            <label htmlFor="workflow-name" className="sr-only">
-              Workflow name
-            </label>
-            <input
-              id="workflow-name"
-              type="text"
-              placeholder="Nameless workflow"
-              maxLength={100}
-              className={`input input-bordered w-full max-w-md text-lg ${nameError ? "input-error" : ""}`}
-              value={workflowName}
-              onChange={(e) => changeName(e.target.value)}
-            />
-            {nameError && <span className="text-sm text-error">{nameError}</span>}
+          <div className="flex items-start gap-2">
+            <Link href="/dashboard" className="btn btn-ghost btn-square" aria-label="Back to your workflows" title="Your workflows">
+              <ArrowLeft className="h-5 w-5" />
+            </Link>
+            <div className="flex flex-col gap-1">
+              <label htmlFor="workflow-name" className="sr-only">
+                Workflow name
+              </label>
+              <input
+                id="workflow-name"
+                type="text"
+                placeholder="Nameless workflow"
+                maxLength={100}
+                // A workflow keeps the name it was made with: it is part of its DAG's id.
+                readOnly={editing}
+                className={`input input-bordered w-full max-w-md text-lg ${nameError ? "input-error" : ""}`}
+                value={workflowName}
+                onChange={(e) => changeName(e.target.value)}
+              />
+              {nameError && <span className="text-sm text-error">{nameError}</span>}
+            </div>
           </div>
 
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={workflowItems.length === 0 || compiling}
-            onClick={compile}
-          >
+          <button type="button" className="btn btn-primary" disabled={workflowItems.length === 0 || saving} onClick={save}>
             <Settings className="mr-2 h-4 w-4" />
-            {compiling ? "Compiling..." : "Compile"}
+            {saving ? "Compiling..." : "Compile"}
           </button>
         </div>
 
-        {result && (
-          <div
-            role={result.kind === "error" ? "alert" : "status"}
-            className={`alert ${result.kind === "error" ? "alert-error" : "alert-success"}`}
-          >
-            <span>{result.message}</span>
+        {unavailable.length > 0 && (
+          <div role="alert" className="alert alert-warning">
+            <span>
+              This workflow uses components that are no longer available ({[...new Set(unavailable)].join(", ")}). They are kept
+              as they were saved, and compiling the workflow again will be refused until they are removed.
+            </span>
+          </div>
+        )}
+
+        {notice && (
+          <div role={notice.kind === "error" ? "alert" : "status"} className={`alert ${notice.kind === "error" ? "alert-error" : "alert-success"}`}>
+            <span>{notice.message}</span>
           </div>
         )}
 

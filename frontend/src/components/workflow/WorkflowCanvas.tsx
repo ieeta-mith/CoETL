@@ -26,9 +26,11 @@ import { WorkflowComponent } from "@/components/airflow-tasks/types";
 export function WorkflowCanvas({
   workflowItems,
   setWorkflowItems,
+  readOnly = false,
 }: {
   workflowItems: WorkflowComponent[];
   setWorkflowItems: (items: WorkflowComponent[]) => void;
+  readOnly?: boolean;
 }) {
   const [activeItem, setActiveItem] = useState<WorkflowComponent | null>(null);
 
@@ -38,11 +40,13 @@ export function WorkflowCanvas({
   );
 
   const handleDragStart = (event: DragStartEvent) => {
+    if (readOnly) return;
     const item = workflowItems.find((i) => i.id === event.active.id);
     if (item) setActiveItem(item);
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
+    if (readOnly) return;
     const { active, over } = event;
     // Dropped outside the list: nothing to reorder.
     if (over && active.id !== over.id) {
@@ -69,13 +73,14 @@ export function WorkflowCanvas({
         <div className="flex h-full flex-1 flex-col space-y-4 bg-base-100">
           {workflowItems.length === 0 ? (
             <div className="flex h-full items-center justify-center rounded-lg border-2 border-dashed border-base-300 text-base-content/60">
-              Select a task from the sidebar to begin.
+              {readOnly ? "This workflow has no tasks." : "Select a task from the sidebar to begin."}
             </div>
           ) : (
             workflowItems.map((item) => (
               <SortableItem
                 key={item.id}
                 item={item}
+                readOnly={readOnly}
                 onRemove={(id) =>
                   setWorkflowItems(workflowItems.filter((i) => i.id !== id))
                 }
