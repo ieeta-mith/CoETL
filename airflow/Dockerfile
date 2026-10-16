@@ -50,6 +50,14 @@ COPY --chown=airflow:root dags/components /opt/airflow/lib/components
 # so the tests run against exactly the packages the code runs against.
 FROM runtime AS test
 
+# Node is what Supabase's own key generator signs with, and the tests run the local stack's
+# environment generator, which calls it. It is in the test stage only; nothing that runs gets it.
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/*
+USER airflow
+
 COPY --chown=airflow:root requirements-dev.txt /opt/airflow/requirements-dev.txt
 
 # The same constraints file as above, so the packages pytest shares with the runtime (pluggy,

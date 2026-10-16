@@ -1,0 +1,6 @@
+person_id,gender,birth_year,diagnosis,score
+1001,F,1952,Alzheimer's disease,22
+1002,M,1948,Mild cognitive impairment,26
+1003,F,1960,Alzheimer's disease,19
+1004,M,1955,Vascular dementia,24
+1005,F,1949,Mild cognitive impairment,27

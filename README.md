@@ -47,6 +47,7 @@ backend/api/      FastAPI application
 frontend/         Next.js application
 supabase/         Vendored self-hosted Supabase stack
 db/               Application schema (SQL migrations) and the script that applies them
+dev/              The local test stack: one command to run everything on your own machine
 tests/            pytest suite, mirroring airflow/dags/components/
 ```
 
@@ -56,6 +57,14 @@ CoETL is under active development, built out as a sequence of reviewed changes w
 dependency-security updates and production hardening folded in.
 
 ## Getting started
+
+To try the platform on your own machine, one command starts everything and prints where to go:
+
+```
+./dev/local.sh up
+```
+
+See `dev/README.md`. The rest of this section is for a deployment.
 
 Deployment is Docker Compose on a single VM. Copy `.env.example` to `.env` and generate a real
 value for every name in it — the example file deliberately ships no assignable values, not even

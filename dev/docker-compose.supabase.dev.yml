@@ -1,0 +1,17 @@
+# The local test stack: one change to the vendored Supabase stack, made here so the vendored file
+# stays exactly as upstream ships it.
+#
+# Storage's file backend needs a filesystem that supports extended attributes, and a bind mount
+# does not always (Docker's file sharing on some machines drops them, and every upload then fails).
+# A named volume always does, and keeps the data out of the repository checkout.
+
+services:
+  storage:
+    volumes: !override
+      - storage-data:/var/lib/storage
+  imgproxy:
+    volumes: !override
+      - storage-data:/var/lib/storage
+
+volumes:
+  storage-data:
