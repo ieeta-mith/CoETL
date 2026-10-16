@@ -16,10 +16,10 @@
 standardize data efficiently, enabling secure, collaborative data integration from diverse
 healthcare sources.
 
-Users compose workflows in a visual editor from a registry of ETL components — extraction,
-transformation, loading, OMOP-style harmonization, analysis and ML. CoETL compiles each workflow
-into an Airflow DAG and runs it, so the orchestrator itself is never something a user has to see
-or operate.
+Users compose workflows in a visual editor from a small registry of components — reading a cohort
+file, reshaping and harmonizing it against a mapping table, building the OMOP person and observation
+tables, and writing them to PostgreSQL. CoETL compiles each workflow into an Airflow DAG and runs
+it, so the orchestrator itself is never something a user has to see or operate.
 
 ## Architecture
 

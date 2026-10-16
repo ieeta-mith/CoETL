@@ -11,12 +11,12 @@ from api.utils.task_catalog import COMPONENTS, is_known, normalise
     "task_type, subtype, label",
     [
         ("Extraction", None, "CSV"),
-        ("Extraction", "", "JSON"),
-        ("Extraction", None, "Database Query"),
-        ("Transformation", None, "Data Cleaning"),
+        ("Extraction", "", "csv"),
         ("Transformation", "Cohorts", "To key value"),
+        ("Transformation", "Cohorts", "Harmonize"),
+        ("Transformation", "Cohorts", "Migrate"),
         ("Loading", "Postgres", "Create connection"),
-        ("Loading", None, "Batch Load"),
+        ("Loading", "Postgres", "Create table"),
         ("loading", "postgres", "write_to_db"),
     ],
 )
@@ -27,7 +27,21 @@ def test_the_editors_own_wording_is_recognised(task_type, subtype, label):
 @pytest.mark.parametrize(
     "task_type, subtype, label",
     [
-        # Importable, and a function, but not something the editor offers.
+        # Components that exist in the tree but are not part of what the platform offers.
+        ("Extraction", None, "JSON"),
+        ("Extraction", None, "Database Query"),
+        ("Extraction", None, "REST API"),
+        ("Extraction", None, "Web Scraping"),
+        ("Transformation", None, "Data Cleaning"),
+        ("Transformation", None, "Data Filtering"),
+        ("Transformation", None, "Data Aggregation"),
+        ("Transformation", None, "Data Join"),
+        ("Transformation", None, "Data Pivot"),
+        ("Transformation", None, "Data Sorting"),
+        ("Loading", None, "Batch Load"),
+        ("Loading", None, "Incremental Load"),
+        ("Loading", None, "File Export"),
+        # Importable, and a function, but not a component at all.
         ("Utils", None, "resolve_file"),
         ("Utils", None, "pandas_io"),
         ("Extraction", None, "read_csv_file"),
@@ -35,13 +49,14 @@ def test_the_editors_own_wording_is_recognised(task_type, subtype, label):
         ("Loading", None, "_load_to_database"),
         ("Loading", None, "_load_batch_to_db"),
         ("Utils", "cohorts", "state"),
-        # Components that exist in the tree but are not reachable from the editor.
+        # Components removed from the tree.
         ("Extraction", None, "xml"),
         ("Extraction", None, "ftp_sftp"),
         # The right label under the wrong type or subtype.
         ("Loading", None, "csv"),
         ("Extraction", "Cohorts", "CSV"),
         ("Loading", None, "Create connection"),
+        ("Transformation", None, "Harmonize"),
         # Traversal and separators are not part of any name.
         ("Extraction", None, "../csv"),
         ("Extraction", None, "csv.py"),
@@ -51,6 +66,10 @@ def test_the_editors_own_wording_is_recognised(task_type, subtype, label):
 )
 def test_anything_else_is_refused(task_type, subtype, label):
     assert not is_known(task_type, subtype, label)
+
+
+def test_the_list_is_the_seven_the_platform_offers():
+    assert len(COMPONENTS) == 7
 
 
 def test_every_name_is_stored_in_the_form_the_compiler_produces():

@@ -5,7 +5,7 @@ import and a call in a file the scheduler runs. Left to the compiler alone, any 
 under the components package would do - including the helper functions and private functions that
 sit next to the tasks, which would then run with the caller's arguments every time the scheduler
 parses the file. So a workflow is only accepted if every task names one of the components the
-editor offers.
+editor offers. Components that exist but are not on this list are not reachable from a workflow.
 
 This list is the editor's registry as the API sees it, and it has to move with it: a test reads the
 registry file and fails when the two differ.
@@ -20,22 +20,9 @@ from typing import Optional
 COMPONENTS: frozenset[tuple[str, Optional[str], str]] = frozenset(
     {
         ("extraction", None, "csv"),
-        ("extraction", None, "json"),
-        ("extraction", None, "database_query"),
-        ("extraction", None, "rest_api"),
-        ("extraction", None, "web_scraping"),
-        ("transformation", None, "data_cleaning"),
-        ("transformation", None, "data_filtering"),
-        ("transformation", None, "data_aggregation"),
-        ("transformation", None, "data_join"),
-        ("transformation", None, "data_pivot"),
-        ("transformation", None, "data_sorting"),
         ("transformation", "cohorts", "to_key_value"),
         ("transformation", "cohorts", "harmonize"),
         ("transformation", "cohorts", "migrate"),
-        ("loading", None, "batch_load"),
-        ("loading", None, "incremental_load"),
-        ("loading", None, "file_export"),
         ("loading", "postgres", "create_connection"),
         ("loading", "postgres", "create_table"),
         ("loading", "postgres", "write_to_db"),
