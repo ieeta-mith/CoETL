@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from api.config import Settings
 from api.main import create_app
 from api.services.storage import UploadStorage
+from api.services.workflows import StoreError, WorkflowExists, WorkflowNotFound
 
 SECRET = "s" * 64
 ALICE_ID = "11111111-1111-1111-1111-111111111111"
@@ -89,6 +90,73 @@ class FakeAirflow:
         pass
 
 
+class FakeStore:
+    """An in-memory workflow store that, like the database, shows a user only their own rows."""
+
+    def __init__(self):
+        self.rows: list[dict] = []
+        self.next_id = 1
+        self.unavailable = False
+        self.calls: list[tuple] = []
+
+    def _check(self):
+        if self.unavailable:
+            raise StoreError("Could not reach the store")
+
+    def _find(self, user, slug):
+        return next((r for r in self.rows if r["user_id"] == user.id and r["slug"] == slug), None)
+
+    async def list(self, user):
+        self._check()
+        self.calls.append(("list", user.id))
+        rows = [r for r in self.rows if r["user_id"] == user.id]
+        return [{k: v for k, v in r.items() if k not in ("definition", "user_id")} for r in rows]
+
+    async def get(self, user, slug):
+        self._check()
+        row = self._find(user, slug)
+        if row is None:
+            raise WorkflowNotFound(slug)
+        return {k: v for k, v in row.items() if k != "user_id"}
+
+    async def create(self, user, name, slug, definition):
+        self._check()
+        if self._find(user, slug):
+            raise WorkflowExists(slug)
+        row = {
+            "id": self.next_id, "user_id": user.id, "name": name, "slug": slug, "definition": definition,
+            "status": "draft", "created_at": "2026-10-16T10:00:00+00:00", "last_edit": "2026-10-16T10:00:00+00:00", "last_run": None,
+        }
+        self.next_id += 1
+        self.rows.append(row)
+        return dict(row)
+
+    async def update(self, user, slug, definition):
+        self._check()
+        row = self._find(user, slug)
+        if row is None:
+            raise WorkflowNotFound(slug)
+        row["definition"] = definition
+        return dict(row)
+
+    async def delete(self, user, slug):
+        self._check()
+        row = self._find(user, slug)
+        if row is None:
+            raise WorkflowNotFound(slug)
+        self.rows.remove(row)
+
+    async def aclose(self):
+        pass
+
+
+@pytest.fixture
+def store_fake(monkeypatch):
+    fake = FakeStore()
+    monkeypatch.setattr("api.main.WorkflowStore", lambda base, key: fake)
+    return fake
+
+
 @pytest.fixture
 def airflow(monkeypatch):
     fake = FakeAirflow()
@@ -97,7 +165,7 @@ def airflow(monkeypatch):
 
 
 @pytest.fixture
-def make_client(tmp_path: Path, storage, airflow, monkeypatch):
+def make_client(tmp_path: Path, storage, airflow, store_fake, monkeypatch):
     monkeypatch.setattr(
         "api.main.UploadStorage",
         lambda base, key: UploadStorage(base, key, transport=httpx.MockTransport(storage)),
@@ -170,10 +238,22 @@ def test_the_same_name_from_two_users_stays_apart(client, tmp_path):
     assert owners[ALICE_ID] != owners[BOB_ID]
 
 
-def test_the_same_name_from_the_same_user_replaces_the_earlier_dag(client, tmp_path):
-    client.post("/api/workflows/new", json=payload(), headers=bearer(ALICE))
-    client.post("/api/workflows/new", json=payload(tasks=[payload()["tasks"][0]] * 1), headers=bearer(ALICE))
-    assert len(dag_files(tmp_path)) == 1
+def test_the_same_name_from_the_same_user_is_a_conflict_and_changes_nothing(client, tmp_path, store_fake):
+    assert client.post("/api/workflows/new", json=payload(), headers=bearer(ALICE)).status_code == 200
+    before = dag_files(tmp_path)[0].read_text()
+
+    response = client.post("/api/workflows/new", json=payload(), headers=bearer(ALICE))
+
+    assert response.status_code == 409
+    assert len(dag_files(tmp_path)) == 1 and dag_files(tmp_path)[0].read_text() == before
+    assert len(store_fake.rows) == 1
+
+
+def test_two_names_that_build_the_same_dag_id_are_the_same_workflow(client):
+    """Case, spaces and dashes all become the same DAG id, so they are one name."""
+    assert client.post("/api/workflows/new", json=payload(dag_id="My Workflow"), headers=bearer(ALICE)).status_code == 200
+    assert client.post("/api/workflows/new", json=payload(dag_id="MY-WORKFLOW"), headers=bearer(ALICE)).status_code == 409
+    assert client.post("/api/workflows/new", json=payload(dag_id="my workflow"), headers=bearer(ALICE)).status_code == 409
 
 
 def test_a_user_id_in_the_body_is_not_what_the_workflow_belongs_to(client, tmp_path):
@@ -535,3 +615,276 @@ def test_each_database_task_is_given_the_callers_id(client, tmp_path, task):
         line for line in dag_files(tmp_path)[0].read_text().splitlines() if f".override(task_id='{task['id']}')" in line
     )
     assert "user_id=USER_ID" in call_line
+
+
+# --- saved workflows -------------------------------------------------------------------------
+
+import json as jsonlib  # noqa: E402
+
+
+def saved(client, name="My Workflow", token=ALICE, **overrides):
+    response = client.post("/api/workflows/new", json=payload(dag_id=name, **overrides), headers=bearer(token))
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_creating_returns_the_name_and_the_slug_with_the_dag_id(client):
+    body = saved(client)
+    assert body["name"] == "My Workflow" and body["slug"] == "my_workflow"
+    assert body["dag_id"] == f"user_{ALICE_ID.replace('-', '_')}_my_workflow"
+
+
+def test_the_list_holds_only_the_callers_workflows(client):
+    saved(client, "Alice One")
+    saved(client, "Alice Two")
+    saved(client, "Bob One", token=BOB)
+
+    mine = client.get("/api/workflows/all", headers=bearer(ALICE)).json()
+    theirs = client.get("/api/workflows/all", headers=bearer(BOB)).json()
+
+    assert sorted(w["name"] for w in mine) == ["Alice One", "Alice Two"]
+    assert [w["name"] for w in theirs] == ["Bob One"]
+    assert all("definition" not in w and "user_id" not in w for w in mine)
+
+
+def test_listing_needs_a_signed_in_user(client):
+    assert client.get("/api/workflows/all").status_code == 401
+
+
+def test_a_workflow_can_be_read_back_by_its_owner(client):
+    saved(client)
+    body = client.get("/api/workflows/my_workflow", headers=bearer(ALICE)).json()
+    assert body["name"] == "My Workflow" and body["slug"] == "my_workflow"
+    assert body["tasks"][0]["content"] == "CSV"
+    assert set(body) >= {"id", "status", "created_at", "last_edit", "last_run", "schedule", "start_date", "tasks"}
+
+
+def test_another_users_workflow_is_not_found_not_forbidden(client):
+    """A 404 for someone else's and for one that does not exist alike: no way to probe for names."""
+    saved(client)
+    theirs = client.get("/api/workflows/my_workflow", headers=bearer(BOB))
+    nothing = client.get("/api/workflows/no_such_workflow", headers=bearer(BOB))
+    assert theirs.status_code == nothing.status_code == 404
+    assert theirs.json() == nothing.json()
+
+
+@pytest.mark.parametrize("slug", ["My Workflow", "..", "a.b", "a" * 101, "UPPER", "a-b", "%2e%2e"])
+def test_a_name_in_the_path_that_is_not_a_slug_is_refused(client, slug):
+    response = client.get(f"/api/workflows/{slug}", headers=bearer(ALICE))
+    assert response.status_code in (404, 422)
+
+
+def test_a_template_with_a_blank_connection_is_stored_without_one(client, store_fake):
+    blank = payload(dag_id="Template")
+    blank["tasks"].append(connection_task(host="", schema="", login="", password=""))
+
+    assert client.post("/api/workflows/new", json=blank, headers=bearer(ALICE)).status_code == 200
+    assert PASSWORD not in jsonlib.dumps(store_fake.rows[0]["definition"])
+
+
+def test_what_is_stored_never_holds_the_password(db_client, store_fake):
+    body = payload(dag_id="Filled")
+    body["tasks"].append(connection_task())
+    assert db_client.post("/api/workflows/new", json=body, headers=bearer(ALICE)).status_code == 200
+
+    stored = jsonlib.dumps(store_fake.rows[0]["definition"])
+    for secret in (PASSWORD, "loader", "10.20.30.40", "clinical_cdm"):
+        assert secret not in stored, secret
+
+
+def test_updating_replaces_the_tasks_and_the_dag_and_keeps_the_name(client, tmp_path):
+    saved(client)
+    body = payload(dag_id="My Workflow")
+    body["tasks"].append(
+        {"id": "keys", "content": "To key value", "type": "Transformation", "subtype": "Cohorts", "config": [], "dependencies": []}
+    )
+
+    response = client.put("/api/workflows/my_workflow", json=body, headers=bearer(ALICE))
+
+    assert response.status_code == 200 and response.json()["name"] == "My Workflow"
+    assert [t["content"] for t in client.get("/api/workflows/my_workflow", headers=bearer(ALICE)).json()["tasks"]] == ["CSV", "To key value"]
+    [written] = dag_files(tmp_path)
+    assert "to_key_value" in written.read_text()
+
+
+def test_a_workflow_cannot_be_renamed_by_updating_it(client):
+    saved(client)
+    response = client.put("/api/workflows/my_workflow", json=payload(dag_id="Another Name"), headers=bearer(ALICE))
+    assert response.status_code == 422 and "renamed" in response.json()["detail"]
+
+
+def test_updating_someone_elses_workflow_changes_nothing(client, store_fake, tmp_path):
+    saved(client)
+    before = jsonlib.dumps(store_fake.rows[0]["definition"], sort_keys=True)
+
+    response = client.put("/api/workflows/my_workflow", json=payload(dag_id="My Workflow"), headers=bearer(BOB))
+
+    assert response.status_code == 404
+    assert jsonlib.dumps(store_fake.rows[0]["definition"], sort_keys=True) == before
+    assert not any(BOB_ID.replace("-", "_") in str(p) for p in dag_files(tmp_path))
+
+
+def test_updating_an_unknown_workflow_is_a_404_and_writes_no_dag(client, tmp_path):
+    response = client.put("/api/workflows/nothing", json=payload(dag_id="Nothing"), headers=bearer(ALICE))
+    assert response.status_code == 404 and dag_files(tmp_path) == []
+
+
+def test_deleting_removes_the_workflow_and_its_dag(client, tmp_path, store_fake):
+    saved(client)
+    assert len(dag_files(tmp_path)) == 1
+
+    response = client.delete("/api/workflows/my_workflow", headers=bearer(ALICE))
+
+    assert response.status_code == 200
+    assert store_fake.rows == [] and dag_files(tmp_path) == []
+    assert client.get("/api/workflows/my_workflow", headers=bearer(ALICE)).status_code == 404
+
+
+def test_deleting_someone_elses_workflow_changes_nothing(client, tmp_path, store_fake):
+    saved(client)
+    response = client.delete("/api/workflows/my_workflow", headers=bearer(BOB))
+    assert response.status_code == 404
+    assert len(store_fake.rows) == 1 and len(dag_files(tmp_path)) == 1
+
+
+def test_a_workflow_whose_dag_cannot_be_removed_is_kept(client, store_fake, monkeypatch):
+    """A deleted workflow whose DAG stayed would keep running on its schedule."""
+    saved(client)
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr("api.routes.workflows.remove_dag", refuse)
+    response = client.delete("/api/workflows/my_workflow", headers=bearer(ALICE))
+
+    assert response.status_code == 500 and len(store_fake.rows) == 1
+
+
+def test_a_copy_is_named_after_the_original_and_compiled(client, tmp_path):
+    saved(client)
+    first = client.post("/api/workflows/my_workflow/copy", headers=bearer(ALICE)).json()
+    second = client.post("/api/workflows/my_workflow/copy", headers=bearer(ALICE)).json()
+
+    assert (first["name"], second["name"]) == ("My Workflow copy", "My Workflow copy 2")
+    assert len(dag_files(tmp_path)) == 3
+    assert [t["content"] for t in client.get(f"/api/workflows/{first['slug']}", headers=bearer(ALICE)).json()["tasks"]] == ["CSV"]
+
+
+def test_copying_someone_elses_workflow_is_a_404(client, store_fake):
+    saved(client)
+    assert client.post("/api/workflows/my_workflow/copy", headers=bearer(BOB)).status_code == 404
+    assert len(store_fake.rows) == 1
+
+
+def test_a_stored_definition_is_checked_again_before_it_is_copied(client, store_fake):
+    """The table can be written to directly by its owner, so what is in it is not taken on trust."""
+    saved(client)
+    store_fake.rows[0]["definition"]["tasks"][0].update(content="resolve_file", type="Utils")
+
+    response = client.post("/api/workflows/my_workflow/copy", headers=bearer(ALICE))
+
+    assert response.status_code == 422
+    assert len(store_fake.rows) == 1
+
+
+def test_the_download_is_the_workflow_as_a_file_that_can_be_uploaded_again(client):
+    saved(client)
+    response = client.get("/api/workflows/my_workflow/download", headers=bearer(ALICE))
+
+    assert response.status_code == 200
+    assert response.headers["content-disposition"] == 'attachment; filename="my_workflow.json"'
+    document = response.json()
+    assert document["dag_id"] == "My Workflow" and document["tasks"][0]["content"] == "CSV"
+
+    other = client.post(
+        "/api/workflows/upload",
+        files={"file": ("my_workflow.json", jsonlib.dumps(document).encode(), "application/json")},
+        headers=bearer(BOB),
+    )
+    assert other.status_code == 200 and other.json()["name"] == "My Workflow"
+
+
+def test_someone_elses_workflow_cannot_be_downloaded(client):
+    saved(client)
+    assert client.get("/api/workflows/my_workflow/download", headers=bearer(BOB)).status_code == 404
+
+
+def upload_json(client, content: bytes, name="w.json", token=ALICE):
+    return client.post("/api/workflows/upload", files={"file": (name, content, "application/json")}, headers=bearer(token))
+
+
+def test_an_uploaded_workflow_is_saved_and_compiled(client, tmp_path):
+    response = upload_json(client, jsonlib.dumps(payload(dag_id="Uploaded")).encode())
+    assert response.status_code == 200 and response.json()["slug"] == "uploaded"
+    assert len(dag_files(tmp_path)) == 1
+
+
+def test_uploading_needs_a_signed_in_user_and_parses_nothing_before_that(client):
+    response = client.post("/api/workflows/upload", content=b"not multipart", headers={"Content-Type": "multipart/form-data; boundary=x"})
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "content, name",
+    [
+        (b"not json", "w.json"),
+        (b"[]", "w.json"),
+        (b'{"dag_id": "x"}', "w.json"),
+        (jsonlib.dumps(payload(tasks=[{"id": "t", "content": "resolve_file", "type": "Utils", "subtype": "", "config": [], "dependencies": []}])).encode(), "w.json"),
+        (jsonlib.dumps(payload(schedule="__import__('os')")).encode(), "w.json"),
+        (b"\xff\xfe\x00", "w.json"),
+    ],
+)
+def test_a_file_that_is_not_a_valid_workflow_is_refused_and_nothing_is_saved(client, store_fake, tmp_path, content, name):
+    assert upload_json(client, content, name).status_code == 422
+    assert store_fake.rows == [] and dag_files(tmp_path) == []
+
+
+def test_only_json_files_are_taken(client):
+    assert upload_json(client, jsonlib.dumps(payload()).encode(), name="w.txt").status_code == 400
+
+
+def test_an_uploaded_name_that_exists_is_a_conflict(client):
+    saved(client)
+    assert upload_json(client, jsonlib.dumps(payload(dag_id="My Workflow")).encode()).status_code == 409
+
+
+def test_the_validation_error_does_not_echo_the_value(client):
+    secret = "ECHO-THIS-VALUE"
+    bad = payload(tasks=[{"id": "t", "content": secret, "type": "Extraction", "subtype": "", "config": [], "dependencies": []}])
+    response = upload_json(client, jsonlib.dumps(bad).encode())
+    assert response.status_code == 422 and secret not in response.text
+
+
+def test_when_the_store_is_down_the_answer_is_a_generic_502(client, store_fake):
+    store_fake.unavailable = True
+    for method, path in (("get", "/api/workflows/all"), ("get", "/api/workflows/x"), ("delete", "/api/workflows/x")):
+        response = getattr(client, method)(path, headers=bearer(ALICE))
+        assert response.status_code == 502 and response.json() == {"detail": "The workflow store is unavailable"}
+    created = client.post("/api/workflows/new", json=payload(), headers=bearer(ALICE))
+    assert created.status_code == 502
+
+
+def test_a_workflow_whose_dag_cannot_be_written_is_not_left_saved(make_client, store_fake, tmp_path):
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("x")
+    with make_client(dag_output_dir=str(blocker)) as test_client:
+        response = test_client.post("/api/workflows/new", json=payload(), headers=bearer(ALICE))
+    assert response.status_code == 500
+    assert store_fake.rows == []
+
+
+def test_a_workflow_whose_connection_cannot_be_stored_is_not_left_saved(db_client, airflow, store_fake):
+    airflow.refuse = True
+    body = payload(dag_id="Filled")
+    body["tasks"].append(connection_task())
+    assert db_client.post("/api/workflows/new", json=body, headers=bearer(ALICE)).status_code == 502
+    assert store_fake.rows == []
+
+
+def test_nothing_that_identifies_a_workflows_content_is_logged(client, caplog):
+    with caplog.at_level(logging.DEBUG):
+        saved(client, "Sensitive Name")
+        client.post("/api/workflows/my_workflow/copy", headers=bearer(ALICE))
+        client.delete("/api/workflows/sensitive_name", headers=bearer(ALICE))
+    assert "input.csv" not in caplog.text
