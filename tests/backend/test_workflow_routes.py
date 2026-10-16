@@ -177,6 +177,53 @@ def test_a_component_the_editor_does_not_offer_is_refused_and_nothing_is_written
     assert not (tmp_path / "dags").exists() or not list((tmp_path / "dags").rglob("*"))
 
 
+@pytest.mark.parametrize(
+    "task_type, subtype, content",
+    [
+        ("Extraction", "", "JSON"),
+        ("Extraction", "", "Database Query"),
+        ("Extraction", "", "REST API"),
+        ("Extraction", "", "Web Scraping"),
+        ("Transformation", "", "Data Cleaning"),
+        ("Transformation", "", "Data Join"),
+        ("Loading", "", "Batch Load"),
+        ("Loading", "", "Incremental Load"),
+        ("Loading", "", "File Export"),
+    ],
+)
+def test_a_component_that_exists_but_is_not_offered_cannot_be_submitted(client, tmp_path, task_type, subtype, content):
+    """These modules are still in the tree; a request cannot reach them."""
+    body = payload()
+    body["tasks"][0].update(type=task_type, subtype=subtype, content=content)
+
+    response = client.post("/api/workflows/new", json=body, headers=bearer(ALICE))
+
+    assert response.status_code == 422
+    assert dag_files(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        {"id": "keys", "content": "To key value", "type": "Transformation", "subtype": "Cohorts"},
+        {"id": "harmonized", "content": "Harmonize", "type": "Transformation", "subtype": "Cohorts"},
+        {"id": "omop", "content": "Migrate", "type": "Transformation", "subtype": "Cohorts"},
+        {"id": "conn", "content": "Create connection", "type": "Loading", "subtype": "Postgres"},
+        {"id": "table", "content": "Create table", "type": "Loading", "subtype": "Postgres"},
+        {"id": "write", "content": "Write to DB", "type": "Loading", "subtype": "Postgres"},
+    ],
+)
+def test_every_component_that_is_offered_can_be_submitted(client, tmp_path, task):
+    body = payload()
+    body["tasks"] = [{**task, "config": [], "dependencies": []}]
+
+    response = client.post("/api/workflows/new", json=body, headers=bearer(ALICE))
+
+    assert response.status_code == 200
+    [written] = dag_files(tmp_path)
+    compile(written.read_text(), "<generated>", "exec")
+
+
 @pytest.mark.parametrize("name", ["x; import os", "../escape", "a/b", "name'\n__import__('os')", ""])
 def test_a_workflow_name_that_is_not_a_name_is_refused_and_nothing_is_written(client, tmp_path, name):
     response = client.post("/api/workflows/new", json=payload(dag_id=name), headers=bearer(ALICE))
