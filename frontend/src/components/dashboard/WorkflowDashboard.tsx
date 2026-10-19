@@ -1,10 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { runsApi } from "@/api/runs";
 import { workflowApi } from "@/api/workflows";
 import { WorkflowTable } from "@/components/dashboard/WorkflowTable";
+import { isActive } from "@/lib/runs";
+import type { RunRecord } from "@/types/runs";
 import type { WorkflowSummary } from "@/types/workflow";
+
+// How often the runs on the page are looked at again while one of them is going.
+const WATCH_MS = 5000;
 
 const message = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
 
@@ -15,6 +21,11 @@ export function WorkflowDashboard() {
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<WorkflowSummary | null>(null);
   const confirmDialog = useRef<HTMLDialogElement>(null);
+  // What Airflow says the latest run of each workflow on the page is. The status stored with a
+  // workflow is a label from when it was last run from here; this is what actually happened since.
+  const [latest, setLatest] = useState<Record<string, RunRecord>>({});
+  // The workflows on the page being shown, which are the ones whose runs are looked up.
+  const [onPage, setOnPage] = useState<string[]>([]);
 
   const load = useCallback(async () => {
     try {
@@ -29,6 +40,37 @@ export function WorkflowDashboard() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- loading data once the page is open
     load();
   }, [load]);
+
+  const loadLatest = useCallback(async (slugs: string[]) => {
+    try {
+      const found = await runsApi.latest(slugs);
+      setLatest((current) => ({ ...current, ...found }));
+    } catch {
+      // The stored status is shown instead; a dashboard that cannot reach the runs is still a dashboard.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (onPage.length === 0) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- loading the runs of the page being shown
+    loadLatest(onPage);
+  }, [onPage, loadLatest]);
+
+  const going = onPage.some((slug) => isActive(latest[slug]?.state ?? null));
+  useEffect(() => {
+    if (!going) return;
+    const timer = setInterval(() => loadLatest(onPage), WATCH_MS);
+    return () => clearInterval(timer);
+  }, [going, onPage, loadLatest]);
+
+  const shown = useMemo(
+    () =>
+      (workflows ?? []).map((workflow) => {
+        const run = latest[workflow.slug];
+        return run ? { ...workflow, status: run.state ?? workflow.status, last_run: run.start_date ?? run.run_after ?? workflow.last_run } : workflow;
+      }),
+    [workflows, latest]
+  );
 
   const act = async (work: () => Promise<void>, failure: string) => {
     setBusy(true);
@@ -100,7 +142,7 @@ export function WorkflowDashboard() {
         </div>
       )}
 
-      <WorkflowTable workflows={workflows} busy={busy} onCopy={copy} onDownload={download} onDelete={askToDelete} onUpload={upload} />
+      <WorkflowTable workflows={shown} busy={busy} onCopy={copy} onDownload={download} onDelete={askToDelete} onUpload={upload} onPage={setOnPage} />
 
       <dialog ref={confirmDialog} className="modal" onClose={() => setPendingDelete(null)}>
         <div className="modal-box">

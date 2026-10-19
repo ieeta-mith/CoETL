@@ -1,8 +1,8 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Copy, Download, Eye, Pencil, Play, Trash2, Upload } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Copy, Download, Eye, History, Pencil, Play, Trash2, Upload } from "lucide-react";
 import type { WorkflowSummary } from "@/types/workflow";
 
 type SortKey = "name" | "status" | "last_edit" | "last_run";
@@ -17,6 +17,7 @@ const STATUS_CLASS: Record<string, string> = {
   completed: "badge-success",
   failed: "badge-error",
   paused: "badge-warning",
+  up_for_retry: "badge-warning",
 };
 
 const formatDate = (value: string | null) => (value ? new Date(value).toLocaleString() : "Never");
@@ -28,9 +29,11 @@ interface Props {
   onDownload: (workflow: WorkflowSummary) => void;
   onDelete: (workflow: WorkflowSummary) => void;
   onUpload: (file: File) => void;
+  // Told which workflows are on the page being shown, so their latest runs can be looked up.
+  onPage?: (slugs: string[]) => void;
 }
 
-export function WorkflowTable({ workflows, busy, onCopy, onDownload, onDelete, onUpload }: Props) {
+export function WorkflowTable({ workflows, busy, onCopy, onDownload, onDelete, onUpload, onPage }: Props) {
   const [filter, setFilter] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("last_edit");
   const [descending, setDescending] = useState(true);
@@ -51,6 +54,11 @@ export function WorkflowTable({ workflows, busy, onCopy, onDownload, onDelete, o
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const current = Math.min(page, pages - 1);
   const visible = rows.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE);
+
+  const shown = visible.map((w) => w.slug).join(",");
+  useEffect(() => {
+    if (shown) onPage?.(shown.split(","));
+  }, [shown, onPage]);
 
   const sortBy = (key: SortKey) => {
     if (key === sortKey) setDescending(!descending);
@@ -143,6 +151,9 @@ export function WorkflowTable({ workflows, busy, onCopy, onDownload, onDelete, o
                     <div className="flex justify-end gap-1">
                       <Link href={`/workflow/execute/${workflow.slug}`} className="btn btn-ghost btn-sm text-primary" aria-label={`Run ${workflow.name}`} title="Run">
                         <Play className="h-4 w-4" />
+                      </Link>
+                      <Link href={`/workflow/history/${workflow.slug}`} className="btn btn-ghost btn-sm" aria-label={`History of ${workflow.name}`} title="History">
+                        <History className="h-4 w-4" />
                       </Link>
                       <Link href={`/workflow/editor/${workflow.slug}`} className="btn btn-ghost btn-sm" aria-label={`Edit ${workflow.name}`} title="Edit">
                         <Pencil className="h-4 w-4" />

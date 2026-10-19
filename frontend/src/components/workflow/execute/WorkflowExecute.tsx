@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Play } from "lucide-react";
+import { ArrowLeft, History, Play } from "lucide-react";
 import { toSubmission, workflowApi, type Execution } from "@/api/workflows";
 import type { TaskConfig, WorkflowComponent } from "@/components/airflow-tasks/types";
 import { ConfigSidebar } from "@/components/workflow/ConfigSidebar";
@@ -141,10 +141,16 @@ export default function WorkflowExecute({ slug }: { slug: string }) {
           </Link>
           <h1 className="text-2xl font-bold">{name}</h1>
         </div>
-        <button type="button" className="btn btn-primary" disabled={running || items.length === 0 || unavailable.length > 0} onClick={review}>
-          {running ? <span className="loading loading-spinner loading-sm" /> : <Play className="h-4 w-4" />}
-          {running ? "Running..." : "Run"}
-        </button>
+        <div className="flex gap-2">
+          <Link href={`/workflow/history/${slug}`} className="btn btn-ghost">
+            <History className="h-4 w-4" />
+            History
+          </Link>
+          <button type="button" className="btn btn-primary" disabled={running || items.length === 0 || unavailable.length > 0} onClick={review}>
+            {running ? <span className="loading loading-spinner loading-sm" /> : <Play className="h-4 w-4" />}
+            {running ? "Running..." : "Run"}
+          </button>
+        </div>
       </div>
 
       {current && (
@@ -166,6 +172,9 @@ export default function WorkflowExecute({ slug }: { slug: string }) {
       {result && (
         <div role={result.kind === "error" ? "alert" : "status"} className={`alert ${result.kind === "error" ? "alert-error" : result.kind === "success" ? "alert-success" : "alert-info"}`}>
           <span>{result.text}</span>
+          <Link href={`/workflow/history/${slug}`} className="link">
+            See the run
+          </Link>
         </div>
       )}
 
