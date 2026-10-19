@@ -12,6 +12,17 @@ export interface WorkflowSubmission {
     config: { name: string; value: string; type: string; options?: string[] }[];
     dependencies: string[];
   }[];
+  // When it runs. Absent from a workflow that has none; present on one that is being run.
+  schedule?: string | null;
+  start_date?: string | null;
+}
+
+export interface Execution {
+  status: string;
+  message: string;
+  dag_id: string;
+  mode: "now" | "later" | "recurring";
+  run: { dag_run_id: string; state: string } | null;
 }
 
 interface Saved {
@@ -24,9 +35,14 @@ interface Saved {
 
 // What the API takes. A reference to another task's output is a plain string by the time it is
 // compiled: the compiler recognises it by its `$ref:` prefix, not by the field's type.
-export function toSubmission(name: string, items: WorkflowComponent[]): WorkflowSubmission {
+export function toSubmission(
+  name: string,
+  items: WorkflowComponent[],
+  when: { schedule?: string | null; start_date?: string | null } = {}
+): WorkflowSubmission {
   return {
     dag_id: name,
+    ...(when.schedule ? { schedule: when.schedule, start_date: when.start_date ?? null } : {}),
     tasks: items.map((item) => ({
       id: item.id,
       content: item.content,
@@ -54,6 +70,13 @@ export const workflowApi = {
 
   // Replace a workflow's tasks and compile it again.
   update: (slug: string, submission: WorkflowSubmission) => apiClient.put<Saved>(path(slug), submission),
+
+  // Save the values, compile, and run now or leave it to its schedule. Can take a minute or more.
+  execute: (slug: string, submission: WorkflowSubmission) =>
+    apiClient.post<Execution>(`${path(slug)}/execute`, submission),
+
+  // Store an input file for the user's workflows to read; answers with the name it is stored under.
+  uploadFile: (file: File) => apiClient.upload<{ status: string; filename: string; size: number }>("/api/workflows/file_input", file),
 
   remove: (slug: string) => apiClient.delete<{ status: string; message: string }>(path(slug)),
   copy: (slug: string) => apiClient.post<Saved>(`${path(slug)}/copy`),

@@ -205,7 +205,7 @@ export const Registry: TaskRegistry = {
       {
         name: "password",
         value: "",
-        type: "string",
+        type: "password",
         placeholder: "Database password",
         required: false
       },
