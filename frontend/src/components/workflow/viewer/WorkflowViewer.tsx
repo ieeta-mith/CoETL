@@ -7,21 +7,25 @@ import { workflowApi } from "@/api/workflows";
 import { WorkflowCanvas } from "@/components/workflow/WorkflowCanvas";
 import type { WorkflowComponent } from "@/components/airflow-tasks/types";
 import { hydrateTasks } from "@/lib/hydrate";
+import { roleLabel, workflowHref } from "@/lib/roles";
+import type { WorkflowDetail } from "@/types/workflow";
 
 // A workflow laid out as the editor shows it, with nothing on it that can be changed.
-export default function WorkflowViewer({ slug }: { slug: string }) {
+export default function WorkflowViewer({ slug, owner }: { slug: string; owner?: string }) {
   const [name, setName] = useState("");
   const [items, setItems] = useState<WorkflowComponent[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [detail, setDetail] = useState<WorkflowDetail | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     workflowApi
-      .get(slug)
+      .get(slug, owner)
       .then((workflow) => {
         if (cancelled) return;
         setName(workflow.name);
+        setDetail(workflow);
         setItems(hydrateTasks(workflow.tasks).items);
       })
       .catch((err) => {
@@ -33,7 +37,7 @@ export default function WorkflowViewer({ slug }: { slug: string }) {
     return () => {
       cancelled = true;
     };
-  }, [slug]);
+  }, [slug, owner]);
 
   if (loading) {
     return (
@@ -65,10 +69,25 @@ export default function WorkflowViewer({ slug }: { slug: string }) {
           </Link>
           <h1 className="text-2xl font-bold">{name}</h1>
         </div>
-        <Link href={`/workflow/editor/${slug}`} className="btn btn-primary">
-          <Pencil className="mr-2 h-4 w-4" />
-          Edit
-        </Link>
+        <div className="flex items-center gap-2">
+          {detail && detail.role !== "owner" && <span className="badge badge-soft">Shared with you as {roleLabel(detail.role)}</span>}
+          {detail?.permissions.run && (
+            <Link href={workflowHref("execute", slug, owner)} className="btn btn-ghost">
+              Run
+            </Link>
+          )}
+          {detail?.permissions.logs && (
+            <Link href={workflowHref("history", slug, owner)} className="btn btn-ghost">
+              History
+            </Link>
+          )}
+          {detail?.permissions.structure && (
+            <Link href={workflowHref("editor", slug, owner)} className="btn btn-primary">
+              <Pencil className="mr-2 h-4 w-4" />
+              Edit
+            </Link>
+          )}
+        </div>
       </div>
       <WorkflowCanvas workflowItems={items} setWorkflowItems={setItems} readOnly />
     </div>

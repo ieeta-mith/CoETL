@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { runsApi } from "@/api/runs";
-import { workflowApi } from "@/api/workflows";
+import { sharingApi, workflowApi } from "@/api/workflows";
+import { ShareDialog } from "@/components/dashboard/ShareDialog";
+import { SharedTable } from "@/components/dashboard/SharedTable";
 import { WorkflowTable } from "@/components/dashboard/WorkflowTable";
 import { isActive } from "@/lib/runs";
 import type { RunRecord } from "@/types/runs";
-import type { WorkflowSummary } from "@/types/workflow";
+import type { SharedWorkflow, WorkflowSummary } from "@/types/workflow";
 
 // How often the runs on the page are looked at again while one of them is going.
 const WATCH_MS = 5000;
@@ -21,6 +23,10 @@ export function WorkflowDashboard() {
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<WorkflowSummary | null>(null);
   const confirmDialog = useRef<HTMLDialogElement>(null);
+  const [sharing, setSharing] = useState<WorkflowSummary | null>(null);
+  const [shared, setShared] = useState<SharedWorkflow[]>([]);
+  const [pendingLeave, setPendingLeave] = useState<SharedWorkflow | null>(null);
+  const leaveDialog = useRef<HTMLDialogElement>(null);
   // What Airflow says the latest run of each workflow on the page is. The status stored with a
   // workflow is a label from when it was last run from here; this is what actually happened since.
   const [latest, setLatest] = useState<Record<string, RunRecord>>({});
@@ -36,10 +42,20 @@ export function WorkflowDashboard() {
     }
   }, []);
 
+  const loadShared = useCallback(async () => {
+    try {
+      setShared(await sharingApi.shared());
+    } catch {
+      // What others have shared is an addition to the page; their own workflows are still shown.
+    }
+  }, []);
+
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- loading data once the page is open
     load();
-  }, [load]);
+     
+    loadShared();
+  }, [load, loadShared]);
 
   const loadLatest = useCallback(async (slugs: string[]) => {
     try {
@@ -55,6 +71,14 @@ export function WorkflowDashboard() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- loading the runs of the page being shown
     loadLatest(onPage);
   }, [onPage, loadLatest]);
+
+  // The state of what is shared with the caller is looked up the same way, under "<owner>~<name>".
+  const sharedKeys = useMemo(() => shared.filter((w) => w.permissions.logs).slice(0, 25).map((w) => `${w.owner_id}~${w.slug}`), [shared]);
+  useEffect(() => {
+    if (sharedKeys.length === 0) return;
+     
+    runsApi.latest([], sharedKeys).then((found) => setLatest((current) => ({ ...current, ...found }))).catch(() => {});
+  }, [sharedKeys]);
 
   const going = onPage.some((slug) => isActive(latest[slug]?.state ?? null));
   useEffect(() => {
@@ -74,6 +98,15 @@ export function WorkflowDashboard() {
         return { ...workflow, status, last_run: run.start_date ?? run.run_after ?? workflow.last_run };
       }),
     [workflows, latest]
+  );
+
+  const sharedShown = useMemo(
+    () =>
+      shared.map((workflow) => {
+        const run = latest[`${workflow.owner_id}~${workflow.slug}`];
+        return run ? { ...workflow, status: workflow.status === "paused" ? "paused" : run.state ?? workflow.status, last_run: run.start_date ?? run.run_after ?? workflow.last_run } : workflow;
+      }),
+    [shared, latest]
   );
 
   const act = async (work: () => Promise<void>, failure: string) => {
@@ -113,6 +146,41 @@ export function WorkflowDashboard() {
       router.push(`/workflow/editor/${saved.slug}`);
     }, "Could not upload the workflow.");
 
+  const copyShared = (workflow: SharedWorkflow) =>
+    act(async () => {
+      const copied = await workflowApi.copy(workflow.slug, workflow.owner_id);
+      await load();
+      setNotice({ kind: "success", text: `Saved a copy as "${copied.name}" in your workflows.` });
+    }, "Could not copy the workflow.");
+
+  const downloadShared = (workflow: SharedWorkflow) =>
+    act(async () => {
+      const file = await workflowApi.download(workflow.slug, workflow.owner_id);
+      const url = URL.createObjectURL(file);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${workflow.slug}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+    }, "Could not download the workflow.");
+
+  const askToLeave = (workflow: SharedWorkflow) => {
+    setPendingLeave(workflow);
+    leaveDialog.current?.showModal();
+  };
+
+  const leave = () => {
+    const workflow = pendingLeave;
+    leaveDialog.current?.close();
+    setPendingLeave(null);
+    if (!workflow) return;
+    act(async () => {
+      await sharingApi.remove(workflow.slug, workflow.entry_id, workflow.owner_id);
+      await loadShared();
+      setNotice({ kind: "success", text: `You no longer have access to "${workflow.name}".` });
+    }, "Could not leave the workflow.");
+  };
+
   const askToDelete = (workflow: WorkflowSummary) => {
     setPendingDelete(workflow);
     confirmDialog.current?.showModal();
@@ -146,7 +214,36 @@ export function WorkflowDashboard() {
         </div>
       )}
 
-      <WorkflowTable workflows={shown} busy={busy} onCopy={copy} onDownload={download} onDelete={askToDelete} onUpload={upload} onPage={setOnPage} />
+      <WorkflowTable workflows={shown} busy={busy} onCopy={copy} onDownload={download} onDelete={askToDelete} onShare={setSharing} onUpload={upload} onPage={setOnPage} />
+
+      {shared.length > 0 && (
+        <section className="mt-4 flex flex-col gap-3">
+          <h2 className="text-xl font-bold">Shared with you</h2>
+          <SharedTable workflows={sharedShown} busy={busy} onCopy={copyShared} onDownload={downloadShared} onLeave={askToLeave} />
+        </section>
+      )}
+
+      <ShareDialog workflow={sharing} onClose={() => setSharing(null)} />
+
+      <dialog ref={leaveDialog} className="modal" onClose={() => setPendingLeave(null)}>
+        <div className="modal-box">
+          <h3 className="text-lg font-bold">Give up your access?</h3>
+          <p className="py-4">
+            You will no longer see <strong>{pendingLeave?.name}</strong>. Its owner can share it with you again.
+          </p>
+          <div className="modal-action">
+            <button type="button" className="btn btn-ghost" onClick={() => leaveDialog.current?.close()}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn-error" onClick={leave}>
+              Give up access
+            </button>
+          </div>
+        </div>
+        <form method="dialog" className="modal-backdrop">
+          <button aria-label="Close">close</button>
+        </form>
+      </dialog>
 
       <dialog ref={confirmDialog} className="modal" onClose={() => setPendingDelete(null)}>
         <div className="modal-box">

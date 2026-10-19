@@ -4,12 +4,14 @@ import type { RunRecord, TaskRecord } from "@/types/runs";
 
 interface Props {
   slug: string;
+  owner?: string;
+  canSeeResults: boolean;
   run: RunRecord;
   tasks: TaskRecord[];
 }
 
 // One run: when it happened, how long it took, and how each of its tasks went.
-export function RunDetails({ slug, run, tasks }: Props) {
+export function RunDetails({ slug, owner, canSeeResults, run, tasks }: Props) {
   const facts: [string, string][] = [
     ["Started", formatWhen(run.start_date ?? run.run_after)],
     ["Finished", formatWhen(run.end_date)],
@@ -36,7 +38,7 @@ export function RunDetails({ slug, run, tasks }: Props) {
 
       <section className="rounded-box border border-base-300 p-4">
         <h2 className="mb-3 font-semibold">Tasks</h2>
-        {tasks.length === 0 ? <p className="text-sm text-base-content/60">No task has started yet.</p> : <TaskResults key={run.dag_run_id} slug={slug} runId={run.dag_run_id} tasks={tasks} />}
+        {tasks.length === 0 ? <p className="text-sm text-base-content/60">No task has started yet.</p> : <TaskResults key={run.dag_run_id} slug={slug} owner={owner} canSeeResults={canSeeResults} runId={run.dag_run_id} tasks={tasks} />}
       </section>
     </div>
   );

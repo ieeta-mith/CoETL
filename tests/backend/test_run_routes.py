@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from api.config import Settings
 from api.main import create_app
-from api.services.workflows import StoreError, WorkflowNotFound
+from fake_store import FakeStore
 from api.utils.airflow_api import AirflowAPIError, ResponseTooLarge
 
 SECRET = "s" * 64
@@ -100,26 +100,6 @@ class FakeAirflow:
         pass
 
 
-class FakeStore:
-    """Holds Alice's one workflow and, like the database, shows it to her alone."""
-
-    def __init__(self):
-        tasks = [{"id": "read"}, {"id": "write"}]
-        self.row = {"id": 1, "user_id": ALICE_ID, "name": "My Workflow", "slug": "my_workflow",
-                    "definition": {"tasks": tasks}, "status": "draft"}
-        self.unavailable = False
-
-    async def get(self, user, slug):
-        if self.unavailable:
-            raise StoreError("down")
-        if user.id != ALICE_ID or slug != "my_workflow":
-            raise WorkflowNotFound(slug)
-        return {k: v for k, v in self.row.items() if k != "user_id"}
-
-    async def aclose(self):
-        pass
-
-
 @pytest.fixture
 def airflow(monkeypatch):
     fake = FakeAirflow()
@@ -130,6 +110,7 @@ def airflow(monkeypatch):
 @pytest.fixture
 def store(monkeypatch):
     fake = FakeStore()
+    fake.seed(ALICE_ID, "My Workflow", "my_workflow", {"tasks": [{"id": "read"}, {"id": "write"}]})
     monkeypatch.setattr("api.main.WorkflowStore", lambda base, key: fake)
     return fake
 
@@ -341,3 +322,90 @@ def test_a_name_asked_for_twice_is_asked_of_airflow_once(client, airflow):
 def test_names_that_are_not_workflow_names_are_refused(client, airflow, slugs):
     assert get(client, "/api/runs/latest", params={"slugs": slugs}).status_code == 422
     assert airflow.calls == []
+
+
+# --- a workflow shared with the caller -------------------------------------------------------------
+
+OTHERS = {"editor": "bob", "executor": "dan", "analyst": "cara", "viewer": "vic"}
+TOKEN = {name: token_for(f"{i}-0000-0000-0000-000000000000", f"{name}@example.com")
+         for i, name in zip(("33333333", "44444444", "55555555", "66666666"), ("bob", "dan", "cara", "vic"))}
+AS = f"?owner={ALICE_ID}"
+
+
+@pytest.fixture
+def shared(store):
+    row = store.rows[0]
+    for role, name in OTHERS.items():
+        store.share(row, f"{name}@example.com", role)
+    return row
+
+
+LOGS = {"editor": 200, "executor": 200, "analyst": 403, "viewer": 403}
+
+
+@pytest.mark.parametrize("role", LOGS)
+def test_the_runs_and_their_tasks_are_shown_only_to_the_roles_that_may_access_the_logs(client, airflow, shared, role):
+    token = TOKEN[OTHERS[role]]
+    runs = get(client, f"/api/workflows/my_workflow/runs{AS}", token=token)
+    detail = get(client, f"/api/workflows/my_workflow/runs/{RUN}{AS}", token=token)
+    assert runs.status_code == detail.status_code == LOGS[role]
+    if LOGS[role] == 200:
+        assert runs.json()["total"] == 1 and [t["task_id"] for t in detail.json()["tasks"]] == ["read", "write"]
+        assert {call[1] for call in airflow.calls} == {ALICE_DAG}, "the owner's DAG, whoever asks"
+    else:
+        assert airflow.calls == [], "and Airflow is not asked"
+
+
+RESULTS = {"editor": 200, "executor": 200, "analyst": 403, "viewer": 403}
+
+
+@pytest.mark.parametrize("role", RESULTS)
+def test_what_a_task_returned_is_shown_only_to_the_roles_that_may_see_it(client, airflow, shared, role):
+    response = get(client, f"{OUTPUT}/read/output{AS}", token=TOKEN[OTHERS[role]])
+    assert response.status_code == RESULTS[role]
+    assert ("SECRET-VALUE" in response.text) is (RESULTS[role] == 200)
+    if RESULTS[role] != 200:
+        assert not [c for c in airflow.calls if c[0] == "result"], "and it is not even fetched"
+
+
+def test_the_owner_sees_the_results_of_their_own_workflow(client):
+    assert get(client, f"{OUTPUT}/read/output").status_code == 200
+
+
+def test_someone_it_is_not_shared_with_sees_no_runs_whatever_owner_they_name(client, airflow, shared):
+    outsider = token_for("77777777-0000-0000-0000-000000000000", "out@example.com")
+    for path in (f"/api/workflows/my_workflow/runs{AS}", f"/api/workflows/my_workflow/runs/{RUN}{AS}", f"{OUTPUT}/read/output{AS}"):
+        assert get(client, path, token=outsider).status_code == 404
+    assert airflow.calls == []
+
+
+def test_the_latest_run_of_a_shared_workflow_is_not_looked_up_for_a_role_without_logs(client, airflow, shared):
+    key = f"{ALICE_ID}~my_workflow"
+    for name in ("cara", "vic"):
+        assert get(client, "/api/runs/latest", token=TOKEN[name], params={"shared": key}).json() == {}
+    assert airflow.calls == []
+
+
+def test_the_latest_run_of_a_shared_workflow_is_found_only_when_it_is_shared_with_the_caller(client, airflow, shared):
+    key = f"{ALICE_ID}~my_workflow"
+    bob = TOKEN["bob"]
+    assert list(get(client, "/api/runs/latest", token=bob, params={"shared": key}).json()) == [key]
+
+    outsider = token_for("77777777-0000-0000-0000-000000000000", "out@example.com")
+    airflow.calls.clear()
+    assert get(client, "/api/runs/latest", token=outsider, params={"shared": key}).json() == {}
+    assert airflow.calls == [], "an owner and a name guessed are not enough to reach a run"
+
+
+def test_a_shared_name_that_is_not_an_owner_and_a_name_is_refused(client, airflow, shared):
+    bob = TOKEN["bob"]
+    for bad in ("my_workflow", f"{ALICE_ID}~", "x~my_workflow", f"{ALICE_ID}~Not A Slug", f"{ALICE_ID}~../x"):
+        assert get(client, "/api/runs/latest", token=bob, params={"shared": bad}).status_code == 422
+    assert airflow.calls == []
+
+
+def test_own_and_shared_workflows_can_be_asked_for_together(client, airflow, shared, store):
+    store.seed(TOKEN_ID := "33333333-0000-0000-0000-000000000000", "Bobs", "bobs", {"tasks": []})
+    airflow.runs[f"user_{TOKEN_ID.replace('-', '_')}_bobs"] = [airflow_run()]
+    body = get(client, "/api/runs/latest", token=TOKEN["bob"], params={"slugs": "bobs", "shared": f"{ALICE_ID}~my_workflow"}).json()
+    assert set(body) == {"bobs", f"{ALICE_ID}~my_workflow"}

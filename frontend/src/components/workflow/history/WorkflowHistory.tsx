@@ -8,6 +8,8 @@ import { workflowApi } from "@/api/workflows";
 import { RunDetails } from "@/components/workflow/history/RunDetails";
 import { RunsList } from "@/components/workflow/history/RunsList";
 import { isActive } from "@/lib/runs";
+import { workflowHref } from "@/lib/roles";
+import type { Permissions } from "@/types/workflow";
 import type { RunRecord, TaskRecord } from "@/types/runs";
 
 const PAGE = 20;
@@ -17,8 +19,9 @@ const WATCH_MS = 5000;
 const message = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
 
 // The runs of one workflow, and for the one picked, how it went and what each task returned.
-export default function WorkflowHistory({ slug }: { slug: string }) {
+export default function WorkflowHistory({ slug, owner }: { slug: string; owner?: string }) {
   const [name, setName] = useState("");
+  const [permissions, setPermissions] = useState<Permissions | null>(null);
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [total, setTotal] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
@@ -30,8 +33,9 @@ export default function WorkflowHistory({ slug }: { slug: string }) {
 
   const refresh = useCallback(async () => {
     try {
-      const [workflow, page] = await Promise.all([workflowApi.get(slug), runsApi.list(slug, PAGE, 0)]);
+      const [workflow, page] = await Promise.all([workflowApi.get(slug, owner), runsApi.list(slug, PAGE, 0, owner)]);
       setName(workflow.name);
+      setPermissions(workflow.permissions);
       setRuns(page.runs);
       setTotal(page.total);
       setSelected((current) => current ?? page.runs[0]?.dag_run_id ?? null);
@@ -41,7 +45,7 @@ export default function WorkflowHistory({ slug }: { slug: string }) {
     } finally {
       setLoading(false);
     }
-  }, [slug]);
+  }, [slug, owner]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- loading data once the page is open
@@ -51,13 +55,13 @@ export default function WorkflowHistory({ slug }: { slug: string }) {
   const loadDetail = useCallback(
     async (runId: string) => {
       try {
-        setDetail(await runsApi.get(slug, runId));
+        setDetail(await runsApi.get(slug, runId, owner));
         setDetailError("");
       } catch (err) {
         setDetailError(message(err, "Could not load the run."));
       }
     },
-    [slug]
+    [slug, owner]
   );
 
   useEffect(() => {
@@ -80,7 +84,7 @@ export default function WorkflowHistory({ slug }: { slug: string }) {
   const more = async () => {
     setLoadingMore(true);
     try {
-      const page = await runsApi.list(slug, PAGE, runs.length);
+      const page = await runsApi.list(slug, PAGE, runs.length, owner);
       setRuns((current) => [...current, ...page.runs]);
       setTotal(page.total);
     } catch (err) {
@@ -89,6 +93,19 @@ export default function WorkflowHistory({ slug }: { slug: string }) {
       setLoadingMore(false);
     }
   };
+
+  if (!loading && permissions && !permissions.logs) {
+    return (
+      <div className="flex h-[calc(100vh-4rem)] flex-1 flex-col items-center justify-center gap-4 p-4">
+        <div role="alert" className="alert alert-warning max-w-lg">
+          <span>Your role on this workflow does not include its runs.</span>
+        </div>
+        <Link href="/dashboard" className="btn">
+          Back to your workflows
+        </Link>
+      </div>
+    );
+  }
 
   if (loading) {
     return (
@@ -112,8 +129,8 @@ export default function WorkflowHistory({ slug }: { slug: string }) {
             <RefreshCw className="h-4 w-4" />
             Refresh
           </button>
-          {name && (
-            <Link href={`/workflow/execute/${slug}`} className="btn btn-primary">
+          {name && permissions?.run && (
+            <Link href={workflowHref("execute", slug, owner)} className="btn btn-primary">
               <Play className="h-4 w-4" />
               Run
             </Link>
@@ -136,7 +153,7 @@ export default function WorkflowHistory({ slug }: { slug: string }) {
                 <span>{detailError}</span>
               </div>
             )}
-            {!detailError && detail && detail.run.dag_run_id === selected && <RunDetails slug={slug} run={detail.run} tasks={detail.tasks} />}
+            {!detailError && detail && detail.run.dag_run_id === selected && <RunDetails slug={slug} owner={owner} canSeeResults={permissions?.results ?? false} run={detail.run} tasks={detail.tasks} />}
           </div>
         </div>
       )}

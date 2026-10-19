@@ -14,6 +14,8 @@ interface Props {
   earlier: WorkflowComponent[];
   problems: Record<string, string>;
   disabled?: boolean;
+  // The workflow is someone else's: the files and database connections it uses stay theirs to add or change.
+  ownerOnly?: boolean;
   onChange: (config: TaskConfig) => void;
   // Stores a file and answers with the name it is stored under.
   onUpload: (file: File) => Promise<string>;
@@ -23,7 +25,10 @@ const isTrue = (value: string) => value.trim().toLowerCase() === "true";
 const showSeparator = (value: string) => (value === "\t" ? "Tab" : value === "," ? "Comma ( , )" : value === ";" ? "Semicolon ( ; )" : value);
 
 // The fields of one task, to be filled in before it runs.
-export function ExecutableTask({ task, earlier, problems, disabled, onChange, onUpload }: Props) {
+// A connection's details are what sends the owner's data somewhere; its name is only a reference to one.
+const CONNECTION_DETAILS = new Set(["conn type", "host", "schema", "login", "password", "port"]);
+
+export function ExecutableTask({ task, earlier, problems, disabled, ownerOnly, onChange, onUpload }: Props) {
   const set = (name: string, value: string) =>
     onChange(task.config.map((field) => (field.name === name ? { ...field, value } : field)));
 
@@ -36,7 +41,8 @@ export function ExecutableTask({ task, earlier, problems, disabled, onChange, on
           field={field}
           earlier={earlier}
           problem={problems[field.name]}
-          disabled={disabled}
+          disabled={disabled || (ownerOnly && (field.type === "file" || (task.content === "Create connection" && CONNECTION_DETAILS.has(field.name))))}
+          ownerOnlyNote={ownerOnly && (field.type === "file" || (task.content === "Create connection" && CONNECTION_DETAILS.has(field.name)))}
           onChange={(value) => set(field.name, value)}
           onUpload={onUpload}
         />
@@ -51,11 +57,12 @@ interface FieldProps {
   earlier: WorkflowComponent[];
   problem?: string;
   disabled?: boolean;
+  ownerOnlyNote?: boolean;
   onChange: (value: string) => void;
   onUpload: (file: File) => Promise<string>;
 }
 
-function Field({ id, field, earlier, problem, disabled, onChange, onUpload }: FieldProps) {
+function Field({ id, field, earlier, problem, disabled, ownerOnlyNote, onChange, onUpload }: FieldProps) {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
   const picker = useRef<HTMLInputElement>(null);
@@ -164,7 +171,7 @@ function Field({ id, field, earlier, problem, disabled, onChange, onUpload }: Fi
       </label>
       {control}
       <span id={describedBy} className={`text-xs ${error ? "text-error" : "text-base-content/60"}`}>
-        {error || field.placeholder || " "}
+        {error || (ownerOnlyNote ? "Only the owner can change this." : field.placeholder) || "\u00a0"}
       </span>
     </div>
   );

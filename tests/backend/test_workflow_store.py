@@ -192,3 +192,95 @@ def test_a_failure_recording_a_run_does_not_repeat_what_the_database_said(caplog
         run(store_with(Recorder(httpx.Response(403, json=body))).record_run(ALICE, "my_workflow", "failed"))
     assert "secret detail" not in caplog.text
 
+
+
+# --- sharing -------------------------------------------------------------------------------------
+
+from api.services.workflows import CollaboratorExists, CollaboratorNotFound, TooManyCollaborators  # noqa: E402
+
+ENTRY = {"id": 3, "workflow_id": 7, "email": "bob@example.com", "role": "editor"}
+
+
+def test_a_shared_workflow_is_asked_for_by_its_owner_and_name():
+    recorder = Recorder()
+    run(store_with(recorder).get(BOB, "my_workflow", owner=ALICE.id))
+    request = recorder.requests[0]
+    assert request.url.params["user_id"] == f"eq.{ALICE.id}" and request.url.params["slug"] == "eq.my_workflow"
+    assert request.headers["authorization"] == "Bearer bobs-token", "as the person asking: the database decides what they see"
+
+
+def test_the_detail_asks_for_the_owner_and_the_sharing_the_database_shows_the_caller():
+    recorder = Recorder()
+    run(store_with(recorder).get(ALICE, "my_workflow"))
+    select = recorder.requests[0].url.params["select"]
+    assert "user_id" in select and "workflow_collaborators(" in select
+
+
+def test_a_collaborator_changes_the_owners_row_not_their_own():
+    recorder = Recorder()
+    run(store_with(recorder).update(BOB, "my_workflow", DEFINITION, owner=ALICE.id))
+    request = recorder.requests[0]
+    assert request.url.params["user_id"] == f"eq.{ALICE.id}" and request.headers["authorization"] == "Bearer bobs-token"
+
+
+def test_the_shared_list_is_everything_that_is_not_the_callers_own():
+    recorder = Recorder()
+    run(store_with(recorder).list_shared(BOB))
+    request = recorder.requests[0]
+    assert request.url.params["user_id"] == f"neq.{BOB.id}"
+    assert "definition" not in request.url.params["select"]
+
+
+def test_sharing_sends_the_address_the_role_and_who_shared_it_as_the_owner():
+    recorder = Recorder(httpx.Response(201, json=[ENTRY]))
+    entry = run(store_with(recorder).add_collaborator(ALICE, 7, "bob@example.com", "editor"))
+
+    request = recorder.requests[0]
+    assert request.method == "POST" and request.url.path == "/rest/v1/workflow_collaborators"
+    assert json.loads(request.content) == {
+        "workflow_id": 7, "email": "bob@example.com", "role": "editor", "invited_by_email": "a@example.com",
+    }
+    assert request.headers["authorization"] == "Bearer alices-token" and entry["id"] == 3
+
+
+def test_an_address_that_is_already_shared_with_is_a_conflict():
+    body = {"code": "23505", "message": "duplicate key", "details": None, "hint": None}
+    with pytest.raises(CollaboratorExists):
+        run(store_with(Recorder(httpx.Response(409, json=body))).add_collaborator(ALICE, 7, "bob@example.com", "editor"))
+
+
+def test_the_limit_on_people_is_its_own_error():
+    body = {"code": "23514", "message": "A workflow can be shared with at most 50 people", "details": None, "hint": None}
+    with pytest.raises(TooManyCollaborators):
+        run(store_with(Recorder(httpx.Response(400, json=body))).add_collaborator(ALICE, 7, "bob@example.com", "editor"))
+
+
+def test_another_check_that_fails_is_a_store_error_that_repeats_nothing(caplog):
+    body = {"code": "23514", "message": "SECRET-DETAIL bob@example.com", "details": None, "hint": None}
+    with caplog.at_level(logging.DEBUG), pytest.raises(StoreError) as caught:
+        run(store_with(Recorder(httpx.Response(400, json=body))).add_collaborator(ALICE, 7, "bob@example.com", "editor"))
+    assert "SECRET-DETAIL" not in str(caught.value) + caplog.text and "bob@example.com" not in caplog.text
+
+
+def test_changing_a_role_sends_the_role_alone_for_one_entry_of_one_workflow():
+    recorder = Recorder(httpx.Response(200, json=[ENTRY]))
+    run(store_with(recorder).set_collaborator_role(ALICE, 7, 3, "viewer"))
+    request = recorder.requests[0]
+    assert request.method == "PATCH" and json.loads(request.content) == {"role": "viewer"}
+    assert request.url.params["workflow_id"] == "eq.7" and request.url.params["id"] == "eq.3"
+
+
+@pytest.mark.parametrize("operation", ["role", "remove"])
+def test_an_entry_the_caller_has_no_say_over_is_not_found(operation):
+    recorder = Recorder(httpx.Response(200, json=[]))
+    store = store_with(recorder)
+    call = store.set_collaborator_role(BOB, 7, 3, "editor") if operation == "role" else store.remove_collaborator(BOB, 7, 3)
+    with pytest.raises(CollaboratorNotFound):
+        run(call)
+
+
+def test_removing_an_entry_deletes_one_entry_of_one_workflow():
+    recorder = Recorder(httpx.Response(200, json=[ENTRY]))
+    run(store_with(recorder).remove_collaborator(ALICE, 7, 3))
+    request = recorder.requests[0]
+    assert request.method == "DELETE" and request.url.params["workflow_id"] == "eq.7" and request.url.params["id"] == "eq.3"

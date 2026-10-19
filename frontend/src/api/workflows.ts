@@ -1,6 +1,7 @@
 import { apiClient } from "@/services/api";
 import type { WorkflowComponent } from "@/components/airflow-tasks/types";
-import type { WorkflowDetail, WorkflowSummary } from "@/types/workflow";
+import { ownerQuery } from "@/lib/roles";
+import type { Collaborator, GrantableRole, SharedWorkflow, WorkflowDetail, WorkflowSummary } from "@/types/workflow";
 
 export interface WorkflowSubmission {
   dag_id: string;
@@ -61,29 +62,48 @@ export function toSubmission(
 
 const path = (slug: string) => `/api/workflows/${encodeURIComponent(slug)}`;
 
+// `owner` names whose workflow it is when it was shared with the caller; it is left out for their own.
 export const workflowApi = {
   list: () => apiClient.get<WorkflowSummary[]>("/api/workflows/all"),
-  get: (slug: string) => apiClient.get<WorkflowDetail>(path(slug)),
+  get: (slug: string, owner?: string) => apiClient.get<WorkflowDetail>(`${path(slug)}${ownerQuery(owner)}`),
 
   // Save a new workflow and compile it. A name the user already has is refused.
   create: (submission: WorkflowSubmission) => apiClient.post<Saved>("/api/workflows/new", submission),
 
   // Replace a workflow's tasks and compile it again.
-  update: (slug: string, submission: WorkflowSubmission) => apiClient.put<Saved>(path(slug), submission),
+  update: (slug: string, submission: WorkflowSubmission, owner?: string) =>
+    apiClient.put<Saved>(`${path(slug)}${ownerQuery(owner)}`, submission),
 
   // Save the values, compile, and run now or leave it to its schedule. Can take a minute or more.
-  execute: (slug: string, submission: WorkflowSubmission) =>
-    apiClient.post<Execution>(`${path(slug)}/execute`, submission),
+  execute: (slug: string, submission: WorkflowSubmission, owner?: string) =>
+    apiClient.post<Execution>(`${path(slug)}/execute${ownerQuery(owner)}`, submission),
 
   // Store an input file for the user's workflows to read; answers with the name it is stored under.
   uploadFile: (file: File) => apiClient.upload<{ status: string; filename: string; size: number }>("/api/workflows/file_input", file),
 
   // Stop a schedule from starting runs, or let it again. Runs started by hand are not affected.
-  pause: (slug: string) => apiClient.post<{ status: string; paused: boolean }>(`${path(slug)}/schedule/pause`),
-  resume: (slug: string) => apiClient.post<{ status: string; paused: boolean }>(`${path(slug)}/schedule/resume`),
+  pause: (slug: string, owner?: string) =>
+    apiClient.post<{ status: string; paused: boolean }>(`${path(slug)}/schedule/pause${ownerQuery(owner)}`),
+  resume: (slug: string, owner?: string) =>
+    apiClient.post<{ status: string; paused: boolean }>(`${path(slug)}/schedule/resume${ownerQuery(owner)}`),
 
   remove: (slug: string) => apiClient.delete<{ status: string; message: string }>(path(slug)),
-  copy: (slug: string) => apiClient.post<Saved>(`${path(slug)}/copy`),
-  download: (slug: string) => apiClient.download(`${path(slug)}/download`),
+  copy: (slug: string, owner?: string) => apiClient.post<Saved>(`${path(slug)}/copy${ownerQuery(owner)}`),
+  download: (slug: string, owner?: string) => apiClient.download(`${path(slug)}/download${ownerQuery(owner)}`),
   upload: (file: File) => apiClient.upload<Saved>("/api/workflows/upload", file),
+};
+
+export const sharingApi = {
+  // The workflows other people have shared with the caller.
+  shared: () => apiClient.get<SharedWorkflow[]>("/api/shared"),
+
+  // The owner's list of who a workflow is shared with.
+  collaborators: (slug: string) => apiClient.get<{ collaborators: Collaborator[] }>(`${path(slug)}/collaborators`),
+  add: (slug: string, email: string, role: GrantableRole) =>
+    apiClient.post<Collaborator>(`${path(slug)}/collaborators`, { email, role }),
+  changeRole: (slug: string, entry: number, role: GrantableRole) =>
+    apiClient.put<Collaborator>(`${path(slug)}/collaborators/${entry}`, { role }),
+  // The owner ends anyone's; a collaborator gives up their own, naming the owner.
+  remove: (slug: string, entry: number, owner?: string) =>
+    apiClient.delete<{ status: string }>(`${path(slug)}/collaborators/${entry}${ownerQuery(owner)}`),
 };

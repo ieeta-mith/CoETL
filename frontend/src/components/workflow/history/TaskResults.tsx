@@ -8,23 +8,25 @@ import type { TaskOutput, TaskRecord } from "@/types/runs";
 
 interface Props {
   slug: string;
+  owner?: string;
+  canSeeResults: boolean;
   runId: string;
   tasks: TaskRecord[];
 }
 
 // How each task of a run went. A task's output is fetched when it is asked for, one task at a time,
 // so opening a run does not carry the data of every task to the browser.
-export function TaskResults({ slug, runId, tasks }: Props) {
+export function TaskResults({ slug, owner, canSeeResults, runId, tasks }: Props) {
   return (
     <div className="flex flex-col gap-3">
       {tasks.map((task) => (
-        <TaskRow key={task.task_id} slug={slug} runId={runId} task={task} />
+        <TaskRow key={task.task_id} slug={slug} owner={owner} canSeeResults={canSeeResults} runId={runId} task={task} />
       ))}
     </div>
   );
 }
 
-function TaskRow({ slug, runId, task }: { slug: string; runId: string; task: TaskRecord }) {
+function TaskRow({ slug, owner, canSeeResults, runId, task }: { slug: string; owner?: string; canSeeResults: boolean; runId: string; task: TaskRecord }) {
   const [output, setOutput] = useState<TaskOutput | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -40,7 +42,7 @@ function TaskRow({ slug, runId, task }: { slug: string; runId: string; task: Tas
     setLoading(true);
     try {
       // Read again each time it is opened: a task that was still running has its result by now.
-      setOutput(await runsApi.output(slug, runId, task.task_id));
+      setOutput(await runsApi.output(slug, runId, task.task_id, owner));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load the result.");
     } finally {
@@ -48,7 +50,8 @@ function TaskRow({ slug, runId, task }: { slug: string; runId: string; task: Tas
     }
   };
 
-  const done = task.state === "success";
+  // What a task returned is the data the workflow worked on, and not every role is shown it.
+  const done = task.state === "success" && canSeeResults;
 
   return (
     <div className="rounded border border-base-300 p-3">

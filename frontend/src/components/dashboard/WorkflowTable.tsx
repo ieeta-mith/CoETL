@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Copy, Download, Eye, History, Pencil, Play, Trash2, Upload } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Copy, Download, Eye, History, Pencil, Play, Share2, Trash2, Upload } from "lucide-react";
 import type { WorkflowSummary } from "@/types/workflow";
 
 type SortKey = "name" | "status" | "last_edit" | "last_run";
@@ -28,12 +28,13 @@ interface Props {
   onCopy: (workflow: WorkflowSummary) => void;
   onDownload: (workflow: WorkflowSummary) => void;
   onDelete: (workflow: WorkflowSummary) => void;
+  onShare: (workflow: WorkflowSummary) => void;
   onUpload: (file: File) => void;
   // Told which workflows are on the page being shown, so their latest runs can be looked up.
   onPage?: (slugs: string[]) => void;
 }
 
-export function WorkflowTable({ workflows, busy, onCopy, onDownload, onDelete, onUpload, onPage }: Props) {
+export function WorkflowTable({ workflows, busy, onCopy, onDownload, onDelete, onShare, onUpload, onPage }: Props) {
   const [filter, setFilter] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("last_edit");
   const [descending, setDescending] = useState(true);
@@ -161,6 +162,9 @@ export function WorkflowTable({ workflows, busy, onCopy, onDownload, onDelete, o
                       <Link href={`/workflow/viewer/${workflow.slug}`} className="btn btn-ghost btn-sm" aria-label={`View ${workflow.name}`} title="View">
                         <Eye className="h-4 w-4" />
                       </Link>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={busy} aria-label={`Share ${workflow.name}`} title="Share" onClick={() => onShare(workflow)}>
+                        <Share2 className="h-4 w-4" />
+                      </button>
                       <button type="button" className="btn btn-ghost btn-sm" disabled={busy} aria-label={`Duplicate ${workflow.name}`} title="Duplicate" onClick={() => onCopy(workflow)}>
                         <Copy className="h-4 w-4" />
                       </button>

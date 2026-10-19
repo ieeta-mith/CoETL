@@ -1,8 +1,11 @@
 """What a workflow's runs did: when, how each went, and what each task produced.
 
-Everything here is read from Airflow, which is where runs live, and is limited to the caller's own
-workflows twice over: the workflow has to be one the caller owns, and the DAG that is asked about is
-named from the caller's own id, so there is no id a caller can send that reaches another user's run.
+Everything here is read from Airflow, which is where runs live, and is limited to the workflows the
+caller may open twice over: the database has to show them the workflow (their own, or one shared with
+them), and the DAG that is asked about is named from that workflow's owner, so there is no id a caller
+can send that reaches the run of a workflow they cannot see. What a task returned is the data the
+workflow worked on, and only the roles that may see it are shown it. The history itself is the
+execution logs, which not every role may access.
 
 A run's and a task's records carry far more than a person needs (host names, worker settings, the
 run's configuration), so only the fields the history shows are passed on.
@@ -16,11 +19,13 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 
-from api.services.workflows import StoreError, WorkflowNotFound, WorkflowStore
+from api.services.workflows import StoreError, WorkflowStore
+from api.utils.access import _UUID, owner_query, resolve, role_of
 from api.utils.airflow_api import AirflowAPIError, ResponseTooLarge
 from api.utils.auth import CurrentUser, get_current_user
 from api.utils.dag_factory import build_dag_id
 from api.utils.previews import preview
+from api.utils.workflow_roles import can
 
 logger = logging.getLogger(__name__)
 
@@ -54,28 +59,20 @@ def _pick(record: dict, fields: tuple[str, ...]) -> dict:
     return {field: record.get(field) for field in fields}
 
 
-async def _owned(store: WorkflowStore, user: CurrentUser, slug: str) -> dict:
-    """The caller's workflow, or a 404 that is the same whether it is someone else's or nobody's."""
-    try:
-        return await store.get(user, slug)
-    except WorkflowNotFound as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
-    except StoreError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
-
-
 @router.get("/workflows/{slug}/runs")
 async def list_runs(
     request: Request,
     slug: str = SLUG,
+    owner: str | None = owner_query(),
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
     user: CurrentUser = Depends(get_current_user),
     store: WorkflowStore = Depends(get_store),
 ) -> dict:
     """A page of the workflow's runs, latest first: the ones it was started for and the ones its schedule made."""
-    await _owned(store, user, slug)
-    dag_id = build_dag_id(slug, user.id)
+    access = await resolve(store, user, slug, owner)
+    access.require("logs")
+    dag_id = build_dag_id(slug, access.owner_id)
     try:
         runs, total = await request.app.state.airflow.get_dag_runs(dag_id, limit=limit, offset=offset)
     except AirflowAPIError as exc:
@@ -91,12 +88,15 @@ async def get_run(
     request: Request,
     slug: str = SLUG,
     run_id: str = RUN_ID,
+    owner: str | None = owner_query(),
     user: CurrentUser = Depends(get_current_user),
     store: WorkflowStore = Depends(get_store),
 ) -> dict:
     """One run, and how each of its tasks went, in the order the workflow lists them."""
-    row = await _owned(store, user, slug)
-    dag_id = build_dag_id(slug, user.id)
+    access = await resolve(store, user, slug, owner)
+    access.require("logs")
+    row = access.row
+    dag_id = build_dag_id(slug, access.owner_id)
     airflow = request.app.state.airflow
     try:
         run = await airflow.get_dag_run(dag_id, run_id)
@@ -117,12 +117,14 @@ async def get_task_output(
     slug: str = SLUG,
     run_id: str = RUN_ID,
     task_id: str = TASK_ID,
+    owner: str | None = owner_query(),
     user: CurrentUser = Depends(get_current_user),
     store: WorkflowStore = Depends(get_store),
 ) -> dict:
     """A bounded look at what one task returned. It is fetched on request, one task at a time."""
-    await _owned(store, user, slug)
-    dag_id = build_dag_id(slug, user.id)
+    access = await resolve(store, user, slug, owner)
+    access.require("results")
+    dag_id = build_dag_id(slug, access.owner_id)
     try:
         found, value = await request.app.state.airflow.get_task_return_value(
             dag_id, run_id, task_id, max_bytes=MAX_RESULT_BYTES
@@ -143,28 +145,55 @@ async def get_task_output(
 @router.get("/runs/latest")
 async def latest_runs(
     request: Request,
-    slugs: str = Query(..., description="Workflow names, separated by commas"),
+    slugs: str = Query("", description="The caller's own workflows, by name, separated by commas"),
+    shared: str = Query("", description="Workflows shared with the caller, as <owner>~<name>, separated by commas"),
     user: CurrentUser = Depends(get_current_user),
+    store: WorkflowStore = Depends(get_store),
 ) -> dict[str, dict]:
-    """The most recent run of each named workflow of the caller's, for the ones that have one.
+    """The most recent run of each named workflow that has one, keyed by the name it was asked for as.
 
-    The DAG that is asked about is named from the caller's id, so a name that is not the caller's
-    simply has no run. A workflow whose run cannot be read is left out rather than failing the rest.
+    An own workflow's DAG is named from the caller's id, so a name that is not theirs simply has no
+    run. A shared one is looked up only if the database shows the caller that it is shared with them.
+    A workflow whose run cannot be read is left out rather than failing the rest.
     """
-    wanted = list(dict.fromkeys(part for part in slugs.split(",") if part))
-    if not wanted or len(wanted) > MAX_LATEST or not all(_SLUG.fullmatch(part) for part in wanted):
+    own = list(dict.fromkeys(part for part in slugs.split(",") if part))
+    others = list(dict.fromkeys(part for part in shared.split(",") if part))
+    parsed: list[tuple[str, str, str]] = []
+    for entry in others:
+        owner, _, slug = entry.partition("~")
+        if not _UUID.fullmatch(owner) or not _SLUG.fullmatch(slug):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Name shared workflows as <owner>~<name>")
+        parsed.append((entry, owner.lower(), slug))
+    if (
+        len(own) + len(parsed) == 0
+        or len(own) + len(parsed) > MAX_LATEST
+        or not all(_SLUG.fullmatch(part) for part in own)
+    ):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Name between 1 and {MAX_LATEST} workflows")
+
+    targets = [(slug, build_dag_id(slug, user.id)) for slug in own]
+    if parsed:
+        try:
+            # Only the workflows whose execution logs the caller's role may access.
+            visible = {
+                (row["user_id"], row["slug"])
+                for row in await store.list_shared(user)
+                if can(role_of(row, user), "logs")
+            }
+        except StoreError:
+            visible = set()
+        targets += [(key, build_dag_id(slug, owner)) for key, owner, slug in parsed if (owner, slug) in visible]
 
     airflow = request.app.state.airflow
     gate = asyncio.Semaphore(LATEST_CONCURRENCY)
 
-    async def latest(slug: str) -> tuple[str, dict | None]:
+    async def latest(key: str, dag_id: str) -> tuple[str, dict | None]:
         async with gate:
             try:
-                runs, _ = await airflow.get_dag_runs(build_dag_id(slug, user.id), limit=1)
+                runs, _ = await airflow.get_dag_runs(dag_id, limit=1)
             except AirflowAPIError:
-                logger.warning("Could not read the latest run of workflow %s for user %s", slug, user.id)
-                return slug, None
-        return slug, _pick(runs[0], RUN_FIELDS) if runs else None
+                logger.warning("Could not read the latest run of workflow %s for user %s", key, user.id)
+                return key, None
+        return key, _pick(runs[0], RUN_FIELDS) if runs else None
 
-    return {slug: run for slug, run in await asyncio.gather(*(latest(s) for s in wanted)) if run}
+    return {key: run for key, run in await asyncio.gather(*(latest(k, d) for k, d in targets)) if run}
