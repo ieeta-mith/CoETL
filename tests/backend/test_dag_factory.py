@@ -290,6 +290,25 @@ def test_start_date_accepts_both_shapes(value, expected):
     assert expected in render_dag(workflow(start_date=value), USER)
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2026-03-04T09:30", "datetime(2026, 3, 4, 9, 30, tzinfo=timezone.utc)"),
+        ("2026-03-04T09:30:45Z", "datetime(2026, 3, 4, 9, 30, tzinfo=timezone.utc)"),
+        # An offset is converted, not dropped: 23:30 at +02:00 is 21:30 UTC.
+        ("2026-03-04T23:30:00+02:00", "datetime(2026, 3, 4, 21, 30, tzinfo=timezone.utc)"),
+        ("2026-03-04T23:30:00-03:00", "datetime(2026, 3, 5, 2, 30, tzinfo=timezone.utc)"),
+    ],
+)
+def test_a_start_date_with_a_time_is_rendered_in_utc(value, expected):
+    source = render_dag(workflow(start_date=value), USER)
+    assert f"start_date={expected}" in source
+    namespace: dict = {}
+    # The generated header must be able to evaluate what it renders.
+    exec("from datetime import datetime, timezone\nresult = " + expected, namespace)
+    assert namespace["result"].tzinfo is not None
+
+
 @pytest.mark.parametrize("value", ["15/01/2026", {"year": 2026, "month": 13, "day": 40}, 20260115])
 def test_an_unusable_start_date_is_refused(value):
     with pytest.raises(DagValidationError):
@@ -327,3 +346,18 @@ def test_removing_one_workflow_leaves_the_others(tmp_path):
     remove_dag("Grades Processor", USER, output_dir=str(tmp_path))
     remaining = dag_file_path(build_dag_id("Second Workflow", USER), USER, output_dir=str(tmp_path))
     assert remaining.is_file()
+
+
+def test_a_file_that_would_not_change_is_not_rewritten(tmp_path):
+    import os
+
+    dag_id = generate_dag(workflow(), USER, output_dir=str(tmp_path))
+    path = dag_file_path(dag_id, USER, output_dir=str(tmp_path))
+    os.utime(path, (1_000_000, 1_000_000))
+
+    generate_dag(workflow(), USER, output_dir=str(tmp_path))
+    assert path.stat().st_mtime == 1_000_000
+
+    generate_dag(workflow(schedule="@daily"), USER, output_dir=str(tmp_path))
+    assert path.stat().st_mtime > 1_000_000
+    assert "schedule='@daily'" in path.read_text(encoding="utf-8")

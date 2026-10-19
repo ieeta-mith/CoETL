@@ -159,3 +159,36 @@ def test_an_unreachable_store_is_a_store_error(operation, caplog):
         with pytest.raises(StoreError):
             run(calls[operation]())
     assert "supabase-envoy" not in caplog.text
+
+
+def test_recording_a_run_sets_only_the_status_and_the_time_for_the_owners_row():
+    from datetime import datetime, timezone
+
+    recorder = Recorder()
+    ran_at = datetime(2026, 10, 19, 12, 0, tzinfo=timezone.utc)
+    run(store_with(recorder).record_run(ALICE, "my_workflow", "running", ran_at))
+
+    request = recorder.requests[0]
+    assert request.method == "PATCH" and request.url.path == "/rest/v1/workflows"
+    assert request.url.params["user_id"] == f"eq.{ALICE.id}" and request.url.params["slug"] == "eq.my_workflow"
+    assert json.loads(request.content) == {"status": "running", "last_run": "2026-10-19T12:00:00+00:00"}
+    assert request.headers["authorization"] == "Bearer alices-token"
+
+
+def test_recording_a_state_without_a_time_leaves_the_last_run_alone():
+    recorder = Recorder()
+    run(store_with(recorder).record_run(ALICE, "my_workflow", "queued"))
+    assert json.loads(recorder.requests[0].content) == {"status": "queued"}
+
+
+def test_recording_a_run_on_a_workflow_that_is_not_the_callers_is_not_found():
+    with pytest.raises(WorkflowNotFound):
+        run(store_with(Recorder(httpx.Response(200, json=[]))).record_run(BOB, "my_workflow", "success"))
+
+
+def test_a_failure_recording_a_run_does_not_repeat_what_the_database_said(caplog):
+    body = {"code": "42501", "message": "secret detail", "details": None, "hint": None}
+    with caplog.at_level(logging.ERROR), pytest.raises(StoreError):
+        run(store_with(Recorder(httpx.Response(403, json=body))).record_run(ALICE, "my_workflow", "failed"))
+    assert "secret detail" not in caplog.text
+
