@@ -100,6 +100,18 @@ def _literal(value: Any, field: str) -> Any:
     raise DagValidationError(f"{field} must be a JSON value, got {type(value).__name__}")
 
 
+def _boolean(value: Any, field: str) -> bool | None:
+    """Read a yes/no parameter. The editor holds every value as text, so "False" arrives as a string.
+
+    Left as a string it would reach the component as a non-empty, and therefore true, value.
+    """
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
+    raise DagValidationError(f"{field} must be true or false")
+
+
 def build_dag_id(name: Any, user_id: str | None = None) -> str:
     """Build the DAG id for a workflow, namespaced per user.
 
@@ -196,6 +208,8 @@ def render_dag(config: dict, user_id: str | None = None, *, dags_folder: str | N
                 if referenced not in known:
                     raise DagValidationError(f"parameter {name!r} references unknown task")
                 arguments.append(f"{name}={referenced}")
+            elif param.get("type") == "boolean":
+                arguments.append(f"{name}={_boolean(value, f'parameter {name}')!r}")
             else:
                 arguments.append(f"{name}={_literal(value, f'parameter {name}')!r}")
 

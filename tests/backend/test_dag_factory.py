@@ -237,6 +237,36 @@ def test_duplicate_task_ids_are_refused():
         render_dag(config, USER)
 
 
+def _flag(value, type_="boolean") -> dict:
+    task = {
+        "id": "h",
+        "type": "transformation",
+        "subtype": "cohorts",
+        "content": "harmonize",
+        "config": [{"name": "adhoc harmonization", "value": value, "type": type_}],
+    }
+    return workflow(tasks=[task])
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("False", False), ("false", False), ("True", True), (" true ", True), (True, True), (False, False), (None, None)],
+)
+def test_a_yes_no_parameter_reaches_the_component_as_a_boolean(value, expected):
+    # The string "False" is truthy: left as text it would switch the option on.
+    assert f"adhoc_harmonization={expected!r})" in render_dag(_flag(value), USER)
+
+
+@pytest.mark.parametrize("value", ["yes", "0", 1, ["True"]])
+def test_a_yes_no_parameter_that_is_neither_is_refused(value):
+    with pytest.raises(DagValidationError):
+        render_dag(_flag(value), USER)
+
+
+def test_only_a_field_marked_boolean_is_read_as_one():
+    assert "adhoc_harmonization='False'" in render_dag(_flag("False", type_="string"), USER)
+
+
 def test_a_workflow_with_no_tasks_is_refused():
     with pytest.raises(DagValidationError):
         render_dag(workflow(tasks=[]), USER)
