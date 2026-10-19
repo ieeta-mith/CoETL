@@ -358,21 +358,119 @@ def test_waiting_for_a_run_hands_back_the_state_it_reached():
 # --- reading -------------------------------------------------------------------------------
 
 
-def test_runs_are_ordered_by_logical_date():
-    """v1's `execution_date` is gone; ordering by it would be rejected."""
+def test_runs_are_ordered_by_when_they_were_due_and_come_with_their_count():
+    """A run started by hand has no logical date, so ordering by it would set every one of them
+    apart from the runs a schedule made."""
     client, airflow = build(
         {
             "GET /api/v2/dags/w/dagRuns": [
-                httpx.Response(200, json={"dag_runs": [{"dag_run_id": "r"}], "total_entries": 1})
+                httpx.Response(200, json={"dag_runs": [{"dag_run_id": "r"}], "total_entries": 41})
             ]
         }
     )
-    runs = call(client, client.get_dag_runs("w", limit=5))
+    runs, total = call(client, client.get_dag_runs("w", limit=5, offset=10))
 
-    assert runs == [{"dag_run_id": "r"}]
+    assert runs == [{"dag_run_id": "r"}] and total == 41
     params = airflow.requests[-1].url.params
-    assert params["order_by"] == "-logical_date"
-    assert params["limit"] == "5"
+    assert params["order_by"] == "-run_after"
+    assert params["limit"] == "5" and params["offset"] == "10"
+
+
+def test_a_real_run_id_is_encoded_as_one_piece_of_the_path():
+    """A run id has ':' and '+' in it."""
+    client, airflow = build({})
+    with pytest.raises(AirflowAPIError):
+        call(client, client.get_dag_run("w", "manual__2026-10-19T09:26:26.554393+00:00"))
+    [request] = [r for r in airflow.requests if r.url.path.startswith("/api/")]
+    assert request.url.raw_path.decode() == "/api/v2/dags/w/dagRuns/manual__2026-10-19T09%3A26%3A26.554393%2B00%3A00"
+
+
+@pytest.mark.parametrize("run_id", ["x/../../importErrors", "a?b=c#d", "../x"])
+def test_a_run_id_with_separators_in_it_cannot_reach_another_path(run_id):
+    client, airflow = build({})
+    with pytest.raises(AirflowAPIError):
+        call(client, client.get_dag_run("w", run_id))
+    [request] = [r for r in airflow.requests if r.url.path.startswith("/api/")]
+    assert request.url.raw_path.decode().count("/") == 6  # /api/v2/dags/w/dagRuns/<one piece>
+    assert request.url.query == b""
+
+
+def test_a_return_value_is_read_with_its_json_intact():
+    client, airflow = build(
+        {
+            "GET /api/v2/dags/w/dagRuns/r/taskInstances/t/xcomEntries/return_value": [
+                httpx.Response(200, json={"key": "return_value", "value": {"data": [{"a": 1}]}})
+            ]
+        }
+    )
+    assert call(client, client.get_task_return_value("w", "r", "t", max_bytes=10_000)) == (True, {"data": [{"a": 1}]})
+
+
+def test_a_task_with_no_return_value_has_none_to_read():
+    client, _ = build({})
+    assert call(client, client.get_task_return_value("w", "r", "t", max_bytes=10_000)) == (False, None)
+
+
+def test_a_compressed_return_value_is_decoded_once():
+    """Airflow compresses a large answer. It is decoded as it arrives, so it must not be again."""
+    import gzip
+
+    payload = json.dumps({"key": "return_value", "value": {"data": [{"a": "x" * 50}] * 100}}).encode()
+    response = httpx.Response(200, content=gzip.compress(payload), headers={"content-encoding": "gzip"})
+    client, _ = build({"GET /api/v2/dags/w/dagRuns/r/taskInstances/t/xcomEntries/return_value": [response]})
+
+    found, value = call(client, client.get_task_return_value("w", "r", "t", max_bytes=1_000_000))
+    assert found and len(value["data"]) == 100
+
+
+def test_the_limit_counts_what_a_compressed_answer_becomes_not_what_it_was():
+    """A small download that unpacks to a large one is still a large one."""
+    import gzip
+
+    from api.utils.airflow_api import ResponseTooLarge
+
+    payload = json.dumps({"value": "x" * 200_000}).encode()
+    assert len(gzip.compress(payload)) < 2_000
+    response = httpx.Response(200, content=gzip.compress(payload), headers={"content-encoding": "gzip"})
+    client, _ = build({"GET /api/v2/dags/w/dagRuns/r/taskInstances/t/xcomEntries/return_value": [response]})
+    with pytest.raises(ResponseTooLarge):
+        call(client, client.get_task_return_value("w", "r", "t", max_bytes=50_000))
+
+
+def test_a_return_value_larger_than_the_limit_is_refused_as_it_arrives():
+    from api.utils.airflow_api import ResponseTooLarge
+
+    big = httpx.Response(200, json={"value": "x" * 5_000})
+    client, _ = build({"GET /api/v2/dags/w/dagRuns/r/taskInstances/t/xcomEntries/return_value": [big]})
+    with pytest.raises(ResponseTooLarge) as raised:
+        call(client, client.get_task_return_value("w", "r", "t", max_bytes=1_000))
+    assert raised.value.status_code == 413
+
+
+def test_a_return_value_that_is_refused_is_refused_even_without_a_declared_size():
+    from api.utils.airflow_api import ResponseTooLarge
+
+    async def chunks():
+        for _ in range(10):
+            yield b"x" * 500
+
+    response = httpx.Response(200, content=chunks())
+    client, _ = build({"GET /api/v2/dags/w/dagRuns/r/taskInstances/t/xcomEntries/return_value": [response]})
+    with pytest.raises(ResponseTooLarge):
+        call(client, client.get_task_return_value("w", "r", "t", max_bytes=1_000))
+
+
+def test_a_rejected_token_is_replaced_on_a_bounded_read_as_well():
+    routes = {
+        "POST /auth/token": [httpx.Response(201, json={"access_token": "t1"}), httpx.Response(201, json={"access_token": "t2"})],
+        "GET /api/v2/dags/w/dagRuns/r/taskInstances/t/xcomEntries/return_value": [
+            httpx.Response(401, json={}),
+            httpx.Response(200, json={"value": 1}),
+        ],
+    }
+    airflow = FakeAirflow(routes)
+    client = AirflowClient(API_BASE, TOKEN_URL, "u", "p", transport=httpx.MockTransport(airflow.handler))
+    assert call(client, client.get_task_return_value("w", "r", "t", max_bytes=1_000)) == (True, 1)
 
 
 def test_task_instances_are_unwrapped():

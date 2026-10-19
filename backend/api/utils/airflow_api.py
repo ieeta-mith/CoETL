@@ -17,6 +17,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -43,6 +44,18 @@ class AirflowAPIError(RuntimeError):
     def __init__(self, message: str, *, status_code: int = 502) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+
+class ResponseTooLarge(AirflowAPIError):
+    """Airflow's answer was larger than the caller was willing to hold in memory."""
+
+    def __init__(self) -> None:
+        super().__init__("The result is too large to show", status_code=413)
+
+
+def _part(value: str) -> str:
+    """One piece of a URL path, encoded whole: a run id holds ':' and '+', and none of it may be a '/'."""
+    return quote(value, safe="")
 
 
 class AirflowClient:
@@ -101,16 +114,25 @@ class AirflowClient:
                 self._token = await self._fetch_token()
             return self._token
 
-    async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
-        """Send an authenticated request, refreshing the token once if it is refused."""
+    async def _request(
+        self, method: str, path: str, *, max_bytes: int | None = None, **kwargs: Any
+    ) -> httpx.Response:
+        """Send an authenticated request, refreshing the token once if it is refused.
+
+        With `max_bytes` the answer is read as it arrives and refused once it passes that size,
+        for the few calls whose answer is a user's data and has no size of its own.
+        """
         url = f"{self._api_base}{path}"
         token = await self._authorization()
 
         for attempt in range(2):
             try:
-                response = await self._client.request(
-                    method, url, headers={"Authorization": f"Bearer {token}"}, **kwargs
-                )
+                if max_bytes is None:
+                    response = await self._client.request(
+                        method, url, headers={"Authorization": f"Bearer {token}"}, **kwargs
+                    )
+                else:
+                    response = await self._bounded(method, url, token, max_bytes, **kwargs)
             except httpx.RequestError as exc:
                 logger.error("Request to Airflow failed: %s %s: %s", method, path, exc)
                 raise AirflowAPIError("Airflow is unavailable", status_code=503) from exc
@@ -122,6 +144,27 @@ class AirflowClient:
             return response
 
         raise AirflowAPIError("Airflow authentication failed", status_code=502)
+
+    async def _bounded(self, method: str, url: str, token: str, max_bytes: int, **kwargs: Any) -> httpx.Response:
+        async with self._client.stream(
+            method, url, headers={"Authorization": f"Bearer {token}"}, **kwargs
+        ) as response:
+            declared = response.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > max_bytes:
+                raise ResponseTooLarge()
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                body += chunk
+                if len(body) > max_bytes:
+                    raise ResponseTooLarge()
+            # The body has been decoded as it arrived, so the headers that describe the encoded one
+            # are dropped: left on, `.json()` would try to decode it a second time.
+            headers = {
+                name: value
+                for name, value in response.headers.items()
+                if name.lower() not in ("content-encoding", "content-length", "transfer-encoding")
+            }
+            return httpx.Response(response.status_code, headers=headers, content=bytes(body))
 
     async def _json(self, method: str, path: str, **kwargs: Any) -> Any:
         response = await self._request(method, path, **kwargs)
@@ -172,7 +215,7 @@ class AirflowClient:
 
     async def get_dag(self, dag_id: str) -> dict:
         """Fetch a DAG's metadata."""
-        return await self._json("GET", f"/dags/{dag_id}")
+        return await self._json("GET", f"/dags/{_part(dag_id)}")
 
     async def wait_for_dag(
         self,
@@ -188,7 +231,7 @@ class AirflowClient:
         """
         deadline = asyncio.get_running_loop().time() + timeout
         while True:
-            response = await self._request("GET", f"/dags/{dag_id}")
+            response = await self._request("GET", f"/dags/{_part(dag_id)}")
             if response.status_code == 200:
                 return True
             if response.status_code != 404:
@@ -218,7 +261,7 @@ class AirflowClient:
         """
         deadline = asyncio.get_running_loop().time() + timeout
         while True:
-            response = await self._request("GET", f"/dags/{dag_id}")
+            response = await self._request("GET", f"/dags/{_part(dag_id)}")
             if response.status_code == 200:
                 dag = response.json()
                 parsed = _as_time(dag.get("last_parsed_time"))
@@ -268,20 +311,25 @@ class AirflowClient:
             payload["conf"] = conf
         if run_id is not None:
             payload["dag_run_id"] = run_id
-        return await self._json("POST", f"/dags/{dag_id}/dagRuns", json=payload)
+        return await self._json("POST", f"/dags/{_part(dag_id)}/dagRuns", json=payload)
 
     async def get_dag_run(self, dag_id: str, dag_run_id: str) -> dict:
         """Fetch one run."""
-        return await self._json("GET", f"/dags/{dag_id}/dagRuns/{dag_run_id}")
+        return await self._json("GET", f"/dags/{_part(dag_id)}/dagRuns/{_part(dag_run_id)}")
 
-    async def get_dag_runs(self, dag_id: str, *, limit: int = 10) -> list[dict]:
-        """Fetch recent runs, most recent first."""
+    async def get_dag_runs(self, dag_id: str, *, limit: int = 10, offset: int = 0) -> tuple[list[dict], int]:
+        """Fetch a page of runs, latest first, and how many there are in all.
+
+        Ordered by when a run was due. A run started by hand has no logical date, so ordering by
+        that would put every one of them apart from the runs the schedule made.
+        """
         payload = await self._json(
             "GET",
-            f"/dags/{dag_id}/dagRuns",
-            params={"limit": limit, "order_by": "-logical_date"},
+            f"/dags/{_part(dag_id)}/dagRuns",
+            params={"limit": limit, "offset": offset, "order_by": "-run_after"},
         )
-        return payload.get("dag_runs", [])
+        runs = payload.get("dag_runs", [])
+        return runs, int(payload.get("total_entries", len(runs)))
 
     async def wait_for_dag_run(
         self,
@@ -306,9 +354,30 @@ class AirflowClient:
     async def get_task_instances(self, dag_id: str, dag_run_id: str) -> list[dict]:
         """Fetch the task instances of a run."""
         payload = await self._json(
-            "GET", f"/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances"
+            "GET", f"/dags/{_part(dag_id)}/dagRuns/{_part(dag_run_id)}/taskInstances"
         )
         return payload.get("task_instances", [])
+
+    async def get_task_return_value(
+        self, dag_id: str, dag_run_id: str, task_id: str, *, max_bytes: int
+    ) -> tuple[bool, Any]:
+        """A task's return value, if it has one, as the JSON it was stored as.
+
+        What comes back is a user's data and has no size of its own, so it is read as far as
+        `max_bytes` and no further; a larger answer is `ResponseTooLarge`.
+        """
+        response = await self._request(
+            "GET",
+            f"/dags/{_part(dag_id)}/dagRuns/{_part(dag_run_id)}/taskInstances/{_part(task_id)}"
+            "/xcomEntries/return_value",
+            max_bytes=max_bytes,
+        )
+        if response.status_code == 404:
+            return False, None
+        if response.status_code >= 400:
+            logger.error("Airflow answered %s reading a task's result", response.status_code)
+            raise AirflowAPIError("Airflow request failed", status_code=502)
+        return True, response.json().get("value")
 
     async def get_task_xcom_entries(
         self, dag_id: str, dag_run_id: str, task_id: str
@@ -318,7 +387,10 @@ class AirflowClient:
         The collection endpoint returns keys without values, so each entry is fetched
         individually. A task that pushed nothing has no XComs, which is not an error.
         """
-        base = f"/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries"
+        base = (
+            f"/dags/{_part(dag_id)}/dagRuns/{_part(dag_run_id)}"
+            f"/taskInstances/{_part(task_id)}/xcomEntries"
+        )
 
         response = await self._request("GET", base)
         if response.status_code == 404:
@@ -332,7 +404,7 @@ class AirflowClient:
             key = entry.get("key")
             value = None
             if key:
-                detail = await self._request("GET", f"{base}/{key}")
+                detail = await self._request("GET", f"{base}/{_part(key)}")
                 if detail.status_code == 200:
                     value = detail.json().get("value")
                 else:
