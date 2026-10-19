@@ -9,6 +9,7 @@ import { Sidebar } from "@/components/workflow/Sidebar";
 import { WorkflowCanvas } from "@/components/workflow/WorkflowCanvas";
 import { toSubmission, workflowApi } from "@/api/workflows";
 import { hydrateTasks } from "@/lib/hydrate";
+import { workflowHref } from "@/lib/roles";
 
 // A workflow's name becomes part of the DAG's id, so it is held to what that can carry.
 const NAME_PATTERN = /^[a-zA-Z0-9\s]*$/;
@@ -26,7 +27,7 @@ type Notice = { kind: "success" | "error"; message: string };
 
 // Opened with a slug, the editor loads that workflow and saving replaces it; opened without one it
 // starts empty and the first save creates it. Either way the name is fixed once the workflow exists.
-export default function WorkflowEditor({ slug: initialSlug }: { slug?: string }) {
+export default function WorkflowEditor({ slug: initialSlug, owner }: { slug?: string; owner?: string }) {
   const [slug, setSlug] = useState(initialSlug);
   const [workflowItems, setWorkflowItems] = useState<WorkflowComponent[]>([]);
   const [workflowName, setWorkflowName] = useState("");
@@ -38,6 +39,7 @@ export default function WorkflowEditor({ slug: initialSlug }: { slug?: string })
   const [unavailable, setUnavailable] = useState<string[]>([]);
   // Compiling again replaces the DAG, so a workflow that has a schedule has to be sent with it or
   // editing it would quietly stop it. The schedule itself is set where the workflow is run.
+  const [canEdit, setCanEdit] = useState(true);
   const [when, setWhen] = useState<{ schedule: string | null; start_date: string | null }>({ schedule: null, start_date: null });
 
   const editing = slug !== undefined;
@@ -46,7 +48,7 @@ export default function WorkflowEditor({ slug: initialSlug }: { slug?: string })
     if (!initialSlug) return;
     let cancelled = false;
     workflowApi
-      .get(initialSlug)
+      .get(initialSlug, owner)
       .then((workflow) => {
         if (cancelled) return;
         const { items, unavailable: missing } = hydrateTasks(workflow.tasks);
@@ -54,6 +56,7 @@ export default function WorkflowEditor({ slug: initialSlug }: { slug?: string })
         setWorkflowItems(items);
         setUnavailable(missing);
         setWhen({ schedule: workflow.schedule, start_date: workflow.start_date });
+        setCanEdit(workflow.permissions.structure);
       })
       .catch((err) => {
         if (!cancelled) setLoadError(err instanceof Error ? err.message : "Could not load the workflow.");
@@ -64,7 +67,7 @@ export default function WorkflowEditor({ slug: initialSlug }: { slug?: string })
     return () => {
       cancelled = true;
     };
-  }, [initialSlug]);
+  }, [initialSlug, owner]);
 
   const addComponent = (content: string) => {
     const taskDef = Registry[content];
@@ -98,7 +101,7 @@ export default function WorkflowEditor({ slug: initialSlug }: { slug?: string })
     setNotice(null);
     try {
       const submission = toSubmission(workflowName.trim(), workflowItems, when);
-      const saved = slug ? await workflowApi.update(slug, submission) : await workflowApi.create(submission);
+      const saved = slug ? await workflowApi.update(slug, submission, owner) : await workflowApi.create(submission);
       if (!slug) {
         // Now it exists: the address says so, and the next save replaces it instead of creating it.
         setSlug(saved.slug);
@@ -116,6 +119,19 @@ export default function WorkflowEditor({ slug: initialSlug }: { slug?: string })
     return (
       <div className="flex h-[calc(100vh-4rem)] flex-1 items-center justify-center">
         <div className="loading loading-spinner loading-lg"></div>
+      </div>
+    );
+  }
+
+  if (!canEdit) {
+    return (
+      <div className="flex h-[calc(100vh-4rem)] flex-1 flex-col items-center justify-center gap-4 p-4">
+        <div role="alert" className="alert alert-warning max-w-lg">
+          <span>You can open this workflow but not change its structure.</span>
+        </div>
+        <Link href={workflowHref("viewer", initialSlug ?? "", owner)} className="btn">
+          Open it
+        </Link>
       </div>
     );
   }

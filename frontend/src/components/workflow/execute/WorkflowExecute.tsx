@@ -5,11 +5,13 @@ import Link from "next/link";
 import { ArrowLeft, History, Pause, Play } from "lucide-react";
 import { toSubmission, workflowApi, type Execution } from "@/api/workflows";
 import type { TaskConfig, WorkflowComponent } from "@/components/airflow-tasks/types";
+import type { Permissions, Role } from "@/types/workflow";
 import { ConfigSidebar } from "@/components/workflow/ConfigSidebar";
 import { ExecutableTask } from "@/components/workflow/execute/ExecutableTask";
 import { useToast } from "@/contexts/ToastContext";
 import { DEFAULT_SELECTIONS, type CronSelections } from "@/lib/cron";
 import { hydrateTasks } from "@/lib/hydrate";
+import { roleLabel, workflowHref } from "@/lib/roles";
 import { describeSchedule, scheduleProblem, toPayload, type Schedule } from "@/lib/schedule";
 import { colorForType } from "@/lib/taskColor";
 import { hasProblems, validateTasks, type Problems } from "@/lib/validate";
@@ -23,13 +25,17 @@ const STILL_RUNNING = { kind: "info", text: "The workflow was still running when
 
 // Opened with a saved workflow, this is where its values are filled in and where it is run: now,
 // once at a chosen time, or on a repeating schedule.
-export default function WorkflowExecute({ slug }: { slug: string }) {
+export default function WorkflowExecute({ slug, owner }: { slug: string; owner?: string }) {
   const toast = useToast();
   const [name, setName] = useState("");
   const [items, setItems] = useState<WorkflowComponent[]>([]);
   const [unavailable, setUnavailable] = useState<string[]>([]);
   const [current, setCurrent] = useState<string | null>(null);
   const [paused, setPaused] = useState<boolean | null>(null);
+  // What the caller may do. Their own workflow they may do everything with; one shared with them,
+  // only what their role allows, which the API enforces as well.
+  const [role, setRole] = useState<Role>("owner");
+  const [permissions, setPermissions] = useState<Permissions | null>(null);
   const [pausing, setPausing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -45,7 +51,7 @@ export default function WorkflowExecute({ slug }: { slug: string }) {
   useEffect(() => {
     let cancelled = false;
     workflowApi
-      .get(slug)
+      .get(slug, owner)
       .then((workflow) => {
         if (cancelled) return;
         const { items: tasks, unavailable: missing } = hydrateTasks(workflow.tasks);
@@ -54,6 +60,8 @@ export default function WorkflowExecute({ slug }: { slug: string }) {
         setUnavailable(missing);
         setCurrent(workflow.schedule);
         setPaused(workflow.paused);
+        setRole(workflow.role);
+        setPermissions(workflow.permissions);
       })
       .catch((err) => {
         if (!cancelled) setLoadError(err instanceof Error ? err.message : "Could not load the workflow.");
@@ -64,7 +72,12 @@ export default function WorkflowExecute({ slug }: { slug: string }) {
     return () => {
       cancelled = true;
     };
-  }, [slug]);
+  }, [slug, owner]);
+
+  // Running a workflow takes the right to execute it and to modify its parameters, which the roles that
+  // may do one may do the other; changing its structure is the editor's, on another page.
+  const canChange = (permissions?.run && permissions?.parameters) ?? false;
+  const isOwner = role === "owner";
 
   const changeTask = (id: string, config: TaskConfig) => {
     setItems((all) => all.map((task) => (task.id === id ? { ...task, config } : task)));
@@ -88,7 +101,7 @@ export default function WorkflowExecute({ slug }: { slug: string }) {
   const togglePause = async () => {
     setPausing(true);
     try {
-      const outcome = paused ? await workflowApi.resume(slug) : await workflowApi.pause(slug);
+      const outcome = paused ? await workflowApi.resume(slug, owner) : await workflowApi.pause(slug, owner);
       setPaused(outcome.paused);
       toast(outcome.paused ? "The schedule is paused." : "The schedule is running again.", "success");
     } catch (err) {
@@ -104,7 +117,7 @@ export default function WorkflowExecute({ slug }: { slug: string }) {
     setResult(null);
     try {
       const when = toPayload(schedule);
-      const outcome: Execution = await workflowApi.execute(slug, toSubmission(name, items, when));
+      const outcome: Execution = await workflowApi.execute(slug, toSubmission(name, items, when), owner);
       setCurrent(when.schedule);
       // Choosing a schedule lets a paused one run again; having none leaves nothing to pause.
       setPaused(when.schedule ? false : null);
@@ -160,42 +173,57 @@ export default function WorkflowExecute({ slug }: { slug: string }) {
           <h1 className="text-2xl font-bold">{name}</h1>
         </div>
         <div className="flex gap-2">
-          <Link href={`/workflow/history/${slug}`} className="btn btn-ghost">
-            <History className="h-4 w-4" />
-            History
-          </Link>
-          <button type="button" className="btn btn-primary" disabled={running || items.length === 0 || unavailable.length > 0} onClick={review}>
+          {permissions?.logs && (
+            <Link href={workflowHref("history", slug, owner)} className="btn btn-ghost">
+              <History className="h-4 w-4" />
+              History
+            </Link>
+          )}
+          <button type="button" className="btn btn-primary" disabled={!canChange || running || items.length === 0 || unavailable.length > 0} onClick={review}>
             {running ? <span className="loading loading-spinner loading-sm" /> : <Play className="h-4 w-4" />}
             {running ? "Running..." : "Run"}
           </button>
         </div>
       </div>
 
+      {!isOwner && (
+        <div role="status" className="alert alert-soft">
+          <span>
+            This workflow is shared with you as {roleLabel(role)}.{" "}
+            {canChange
+              ? "You can change its values and run it, but the files and database connections it uses are the owner's to add or change."
+              : "You can look at its structure; you cannot run it."}
+          </span>
+        </div>
+      )}
+
       {/* Always here, so the control does not appear and vanish: it works on a schedule, and says why it cannot when there is none. */}
-      <div role="status" className={`alert ${current ? "alert-info alert-soft" : "alert-soft"}`}>
-        <span>
-          {!current ? (
-            "This workflow has no schedule."
-          ) : (
-            <>
-              This workflow is scheduled (<code>{current}</code>).{" "}
-              {paused
-                ? "The schedule is paused, so it starts no runs until you resume it."
-                : "Running it with another schedule replaces that one."}
-            </>
-          )}
-        </span>
-        <button
-          type="button"
-          className="btn btn-sm"
-          disabled={!current || paused === null || pausing || running}
-          title={current ? undefined : "Choose a schedule and run the workflow to have something to pause"}
-          onClick={togglePause}
-        >
-          {pausing ? <span className="loading loading-spinner loading-xs" /> : paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
-          {paused ? "Resume" : "Pause"}
-        </button>
-      </div>
+      {canChange && (
+        <div role="status" className={`alert ${current ? "alert-info alert-soft" : "alert-soft"}`}>
+          <span>
+            {!current ? (
+              "This workflow has no schedule."
+            ) : (
+              <>
+                This workflow is scheduled (<code>{current}</code>).{" "}
+                {paused
+                  ? "The schedule is paused, so it starts no runs until you resume it."
+                  : "Running it with another schedule replaces that one."}
+              </>
+            )}
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={!current || paused === null || pausing || running}
+            title={current ? undefined : "Choose a schedule and run the workflow to have something to pause"}
+            onClick={togglePause}
+          >
+            {pausing ? <span className="loading loading-spinner loading-xs" /> : paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+            {paused ? "Resume" : "Pause"}
+          </button>
+        </div>
+      )}
 
       {unavailable.length > 0 && (
         <div role="alert" className="alert alert-warning">
@@ -208,17 +236,21 @@ export default function WorkflowExecute({ slug }: { slug: string }) {
       {result && (
         <div role={result.kind === "error" ? "alert" : "status"} className={`alert ${result.kind === "error" ? "alert-error" : result.kind === "success" ? "alert-success" : "alert-info"}`}>
           <span>{result.text}</span>
-          <Link href={`/workflow/history/${slug}`} className="link">
-            See the run
-          </Link>
+          {permissions?.logs && (
+            <Link href={workflowHref("history", slug, owner)} className="link">
+              See the run
+            </Link>
+          )}
         </div>
       )}
 
       <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
-        <div className="flex flex-col gap-1">
-          <ConfigSidebar schedule={schedule} selections={selections} onSchedule={setSchedule} onSelections={setSelections} disabled={running} />
-          {scheduleError && <p className="text-sm text-error">{scheduleError}</p>}
-        </div>
+        {canChange && (
+          <div className="flex flex-col gap-1">
+            <ConfigSidebar schedule={schedule} selections={selections} onSchedule={setSchedule} onSelections={setSelections} disabled={running} />
+            {scheduleError && <p className="text-sm text-error">{scheduleError}</p>}
+          </div>
+        )}
 
         <section className="flex min-w-0 flex-1 flex-col gap-4">
           {items.map((task, index) => (
@@ -234,7 +266,8 @@ export default function WorkflowExecute({ slug }: { slug: string }) {
                   task={task}
                   earlier={items.slice(0, index)}
                   problems={problems[task.id] ?? {}}
-                  disabled={running}
+                  disabled={running || !canChange}
+                  ownerOnly={!isOwner}
                   onChange={(config) => changeTask(task.id, config)}
                   onUpload={async (file) => (await workflowApi.uploadFile(file)).filename}
                 />
