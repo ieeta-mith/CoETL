@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -27,6 +28,9 @@ DEFAULT_TIMEOUT = 30.0
 # watch a run before handing back whatever state it has reached.
 DAG_REGISTRATION_TIMEOUT = 300.0
 DAG_REGISTRATION_INTERVAL = 5.0
+# A rewritten DAG file is read again within the scheduler's file interval; this allows a little more.
+DAG_PARSE_TIMEOUT = 90.0
+DAG_PARSE_INTERVAL = 2.0
 RUN_COMPLETION_TIMEOUT = 60.0
 RUN_COMPLETION_INTERVAL = 5.0
 
@@ -195,6 +199,62 @@ class AirflowClient:
                 raise AirflowAPIError("Workflow was not registered in time", status_code=504)
             await asyncio.sleep(interval)
 
+    async def wait_for_dag_parse(
+        self,
+        dag_id: str,
+        since: datetime,
+        *,
+        file: str | None = None,
+        timeout: float = DAG_PARSE_TIMEOUT,
+        interval: float = DAG_PARSE_INTERVAL,
+    ) -> dict:
+        """Wait until Airflow has read the DAG file as it was at `since`, and found it loadable.
+
+        A run triggered right after a file is rewritten starts from whichever version Airflow last
+        read, which is the old one until the file is read again. A file that cannot be imported
+        leaves the old version in place and its parse time unchanged; the only sign is an import
+        error recorded against the file, so `file` (its path inside the DAGs folder) is how a file
+        that failed to load is told from one that has not been read yet.
+        """
+        deadline = asyncio.get_running_loop().time() + timeout
+        while True:
+            response = await self._request("GET", f"/dags/{dag_id}")
+            if response.status_code == 200:
+                dag = response.json()
+                parsed = _as_time(dag.get("last_parsed_time"))
+                if parsed is not None and parsed >= since:
+                    if dag.get("has_import_errors"):
+                        logger.error("DAG %s could not be imported by the scheduler", dag_id)
+                        raise AirflowAPIError("The workflow could not be loaded", status_code=502)
+                    return dag
+            elif response.status_code != 404:
+                logger.error("Unexpected %s while waiting for DAG %s to be read", response.status_code, dag_id)
+                raise AirflowAPIError("Airflow request failed", status_code=502)
+
+            if file and await self._failed_to_import(file, since):
+                logger.error("DAG %s could not be imported by the scheduler", dag_id)
+                raise AirflowAPIError("The workflow could not be loaded", status_code=502)
+            if asyncio.get_running_loop().time() + interval >= deadline:
+                logger.error("DAG %s was not read again within %ss", dag_id, timeout)
+                raise AirflowAPIError("The workflow was not loaded in time", status_code=504)
+            await asyncio.sleep(interval)
+
+    async def _failed_to_import(self, file: str, since: datetime) -> bool:
+        """Whether Airflow recorded an import error for `file` after `since`.
+
+        The error's text is never read: it quotes the file's source and paths.
+        """
+        response = await self._request("GET", "/importErrors", params={"filename_pattern": file})
+        if response.status_code >= 400:
+            logger.warning("Airflow answered %s listing import errors", response.status_code)
+            return False
+        for error in response.json().get("import_errors", []):
+            # The pattern is a loose match; only the file itself counts.
+            raised = _as_time(error.get("timestamp"))
+            if error.get("filename") == file and raised is not None and raised >= since:
+                return True
+        return False
+
     async def trigger_dag_run(
         self, dag_id: str, *, conf: dict | None = None, run_id: str | None = None
     ) -> dict:
@@ -281,6 +341,17 @@ class AirflowClient:
                     )
             entries.append({**entry, "value": value})
         return entries
+
+
+def _as_time(value: Any) -> datetime | None:
+    """An ISO-8601 timestamp from Airflow as an aware datetime, or None if there is none."""
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
 def build_client(settings) -> AirflowClient:

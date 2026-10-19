@@ -12,6 +12,7 @@ written to directly by its owner, so a definition is checked again before it is 
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -145,6 +146,22 @@ class WorkflowStore:
         if not response.data:
             raise WorkflowNotFound(slug)
         return response.data[0]
+
+    async def record_run(
+        self, user: CurrentUser, slug: str, status: str, ran_at: datetime | None = None
+    ) -> None:
+        """Note how the latest run went. A label for the dashboard, never something to decide on."""
+        values: dict[str, Any] = {"status": status}
+        if ran_at is not None:
+            values["last_run"] = ran_at.isoformat()
+        try:
+            response = await (
+                self._table(user).update(values).eq("user_id", user.id).eq("slug", slug).execute()
+            )
+        except (APIError, httpx.HTTPError) as exc:
+            raise self._failure(user, "record a run", exc) from exc
+        if not response.data:
+            raise WorkflowNotFound(slug)
 
     async def delete(self, user: CurrentUser, slug: str) -> None:
         try:

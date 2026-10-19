@@ -78,6 +78,10 @@ class FakeAirflow:
     def __init__(self):
         self.connections: list[dict] = []
         self.refuse = False
+        self.parsed: list[tuple] = []
+        self.triggered: list[str] = []
+        self.run_state = "success"
+        self.unloadable = False
 
     async def upsert_connection(self, connection_id, **details):
         if self.refuse:
@@ -85,6 +89,21 @@ class FakeAirflow:
 
             raise AirflowAPIError("Could not store the database connection", status_code=502)
         self.connections.append({"connection_id": connection_id, **details})
+
+    async def wait_for_dag_parse(self, dag_id, since, **kwargs):
+        from api.utils.airflow_api import AirflowAPIError
+
+        if self.unloadable:
+            raise AirflowAPIError("The workflow could not be loaded", status_code=502)
+        self.parsed.append((dag_id, since, kwargs.get("file")))
+        return {"dag_id": dag_id}
+
+    async def trigger_dag_run(self, dag_id, **kwargs):
+        self.triggered.append(dag_id)
+        return {"dag_run_id": "manual__1", "state": "queued"}
+
+    async def wait_for_dag_run(self, dag_id, dag_run_id, **kwargs):
+        return self.run_state
 
     async def aclose(self):
         pass
@@ -97,6 +116,7 @@ class FakeStore:
         self.rows: list[dict] = []
         self.next_id = 1
         self.unavailable = False
+        self.recording_fails = False
         self.calls: list[tuple] = []
 
     def _check(self):
@@ -138,6 +158,16 @@ class FakeStore:
             raise WorkflowNotFound(slug)
         row["definition"] = definition
         return dict(row)
+
+    async def record_run(self, user, slug, status, ran_at=None):
+        if self.recording_fails:
+            raise StoreError("Could not record a run")
+        row = self._find(user, slug)
+        if row is None:
+            raise WorkflowNotFound(slug)
+        row["status"] = status
+        if ran_at is not None:
+            row["last_run"] = ran_at.isoformat()
 
     async def delete(self, user, slug):
         self._check()
@@ -888,3 +918,219 @@ def test_nothing_that_identifies_a_workflows_content_is_logged(client, caplog):
         client.post("/api/workflows/my_workflow/copy", headers=bearer(ALICE))
         client.delete("/api/workflows/sensitive_name", headers=bearer(ALICE))
     assert "input.csv" not in caplog.text
+
+
+# --- running a workflow ---------------------------------------------------------------------
+
+
+def execution(name="My Workflow", **overrides):
+    body = payload(dag_id=name)
+    body.update(overrides)
+    return body
+
+
+def execute(client, slug="my_workflow", token=ALICE, **overrides):
+    return client.post(f"/api/workflows/{slug}/execute", json=execution(**overrides), headers=bearer(token))
+
+
+def dag_text(tmp_path: Path) -> str:
+    [file] = dag_files(tmp_path)
+    return file.read_text(encoding="utf-8")
+
+
+def test_a_workflow_with_no_schedule_runs_at_once(client, airflow, store_fake, tmp_path):
+    saved(client)
+    response = execute(client)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["mode"] == "now" and body["run"] == {"dag_run_id": "manual__1", "state": "success"}
+    assert airflow.triggered == [f"user_{ALICE_ID.replace('-', '_')}_my_workflow"]
+    assert "schedule=None" in dag_text(tmp_path)
+    row = store_fake.rows[0]
+    assert row["status"] == "success" and row["last_run"] is not None
+
+
+def test_a_run_waits_for_the_scheduler_to_have_read_the_file_it_is_about_to_run(client, airflow, tmp_path):
+    saved(client)
+    execute(client)
+
+    [(dag_id, since, file)] = airflow.parsed
+    assert dag_id == f"user_{ALICE_ID.replace('-', '_')}_my_workflow"
+    # The file's name inside the DAGs folder is how Airflow reports an import error against it.
+    assert file == f"users/user_{ALICE_ID.replace('-', '_')}/{dag_id}.py"
+    [file] = dag_files(tmp_path)
+    assert since.timestamp() == pytest.approx(file.stat().st_mtime)
+    assert since.tzinfo is not None
+
+
+def test_the_values_a_workflow_runs_with_become_its_definition(client, store_fake):
+    saved(client)
+    edited = execution()
+    edited["tasks"][0]["config"][0]["value"] = "other.csv"
+    assert client.post("/api/workflows/my_workflow/execute", json=edited, headers=bearer(ALICE)).status_code == 200
+
+    stored = store_fake.rows[0]["definition"]
+    assert stored["tasks"][0]["config"][0]["value"] == "other.csv"
+    detail = client.get("/api/workflows/my_workflow", headers=bearer(ALICE)).json()
+    assert detail["tasks"][0]["config"][0]["value"] == "other.csv"
+
+
+def test_a_workflow_that_is_still_running_is_reported_as_started(client, airflow, store_fake):
+    saved(client)
+    airflow.run_state = "running"
+    body = execute(client).json()
+
+    assert body["message"] == "Workflow started" and body["run"]["state"] == "running"
+    assert store_fake.rows[0]["status"] == "running"
+
+
+def test_a_failed_run_is_reported_as_failed(client, airflow, store_fake):
+    saved(client)
+    airflow.run_state = "failed"
+    body = execute(client).json()
+
+    assert body["run"]["state"] == "failed"
+    assert store_fake.rows[0]["status"] == "failed"
+
+
+def test_a_repeating_schedule_is_compiled_and_not_run(client, airflow, store_fake, tmp_path):
+    saved(client)
+    response = execute(client, schedule="0 9 * * 1-5")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["mode"] == "recurring" and response.json()["run"] is None
+    assert airflow.triggered == []
+    assert "schedule='0 9 * * 1-5'" in dag_text(tmp_path)
+    assert airflow.parsed, "a schedule that was never read by Airflow would never run"
+    row = store_fake.rows[0]
+    assert row["status"] == "queued" and row["last_run"] is None
+    assert row["definition"]["schedule"] == "0 9 * * 1-5"
+
+
+def test_a_run_at_a_chosen_time_is_compiled_with_that_time_in_utc(client, airflow, tmp_path):
+    saved(client)
+    response = execute(client, schedule="@once", start_date="2099-03-04T23:30:00+02:00")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["mode"] == "later" and airflow.triggered == []
+    source = dag_text(tmp_path)
+    assert "schedule='@once'" in source
+    assert "start_date=datetime(2099, 3, 4, 21, 30, tzinfo=timezone.utc)" in source
+
+
+def test_running_now_replaces_a_schedule_the_workflow_had(client, airflow, tmp_path):
+    saved(client)
+    execute(client, schedule="@daily")
+    assert "schedule='@daily'" in dag_text(tmp_path)
+
+    execute(client)
+    assert "schedule=None" in dag_text(tmp_path)
+    assert client.get("/api/workflows/my_workflow", headers=bearer(ALICE)).json()["schedule"] is None
+
+
+@pytest.mark.parametrize(
+    "when",
+    [
+        {"schedule": "@once"},
+        {"schedule": "@once", "start_date": "2020-01-01T00:00"},
+        {"schedule": "@once", "start_date": "someday"},
+        {"schedule": "not a schedule"},
+    ],
+)
+def test_a_schedule_that_cannot_be_honoured_is_refused_before_anything_changes(client, airflow, store_fake, tmp_path, when):
+    saved(client)
+    before = dag_text(tmp_path)
+    definition = dict(store_fake.rows[0]["definition"])
+
+    assert execute(client, **when).status_code == 422
+    assert dag_text(tmp_path) == before
+    assert store_fake.rows[0]["definition"] == definition
+    assert airflow.triggered == [] and airflow.parsed == []
+
+
+def test_another_users_workflow_cannot_be_run(client, airflow, store_fake, tmp_path):
+    saved(client)
+    before = dag_text(tmp_path)
+
+    response = execute(client, token=BOB)
+    assert response.status_code == 404
+    assert response.json() == client.get("/api/workflows/nothing_here", headers=bearer(BOB)).json()
+    assert airflow.triggered == []
+    assert dag_text(tmp_path) == before and store_fake.rows[0]["status"] == "draft"
+
+
+def test_running_needs_a_signed_in_user(client, airflow):
+    saved(client)
+    assert client.post("/api/workflows/my_workflow/execute", json=execution()).status_code == 401
+    assert airflow.triggered == []
+
+
+def test_a_workflow_cannot_be_renamed_by_running_it(client, airflow):
+    saved(client)
+    assert execute(client, name="Another Name").status_code == 422
+    assert airflow.triggered == []
+
+
+def test_a_task_the_editor_does_not_offer_is_not_run(client, airflow):
+    saved(client)
+    body = execution()
+    body["tasks"][0].update(content="Web Scraping", type="Extraction")
+    assert client.post("/api/workflows/my_workflow/execute", json=body, headers=bearer(ALICE)).status_code == 422
+    assert airflow.triggered == []
+
+
+def test_a_workflow_that_airflow_cannot_load_is_not_run(client, airflow, store_fake):
+    saved(client)
+    airflow.unloadable = True
+    response = execute(client)
+
+    assert response.status_code == 502 and response.json() == {"detail": "The workflow could not be loaded"}
+    assert airflow.triggered == []
+    assert store_fake.rows[0]["status"] == "draft"
+
+
+def test_not_being_able_to_note_the_run_does_not_fail_it(client, airflow, store_fake, caplog):
+    saved(client)
+    store_fake.recording_fails = True
+    with caplog.at_level(logging.WARNING):
+        response = execute(client)
+
+    assert response.status_code == 200 and airflow.triggered
+    assert "Could not record" in caplog.text
+
+
+def test_connection_details_given_when_running_are_stored_with_airflow_and_nowhere_else(db_client, airflow, store_fake, tmp_path):
+    saved(db_client)
+    body = execution()
+    body["tasks"].append(connection_task())
+    response = db_client.post("/api/workflows/my_workflow/execute", json=body, headers=bearer(ALICE))
+
+    assert response.status_code == 200, response.text
+    [stored] = airflow.connections
+    assert stored["connection_id"] == f"user_{ALICE_ID.replace('-', '_')}__omop"
+    assert stored["password"] == PASSWORD
+    for where in (dag_text(tmp_path), jsonlib.dumps(store_fake.rows[0]["definition"]), response.text):
+        assert PASSWORD not in where and "loader" not in where
+
+
+def test_a_connection_to_a_host_that_is_not_allowed_stops_the_run(client, airflow, store_fake):
+    saved(client)
+    body = execution()
+    body["tasks"].append(connection_task())
+    response = client.post("/api/workflows/my_workflow/execute", json=body, headers=bearer(ALICE))
+
+    assert response.status_code == 422
+    assert airflow.triggered == [] and airflow.connections == []
+
+
+def test_the_log_of_a_run_names_the_workflow_and_never_its_values(client, airflow, caplog):
+    saved(client)
+    body = execution()
+    body["tasks"][0]["config"][0]["value"] = "patients-with-a-diagnosis.csv"
+    with caplog.at_level(logging.DEBUG):
+        client.post("/api/workflows/my_workflow/execute", json=body, headers=bearer(ALICE))
+
+    assert "my_workflow" in caplog.text
+    assert "patients-with-a-diagnosis" not in caplog.text
+

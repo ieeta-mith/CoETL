@@ -1,4 +1,4 @@
-"""Write a workflow's data to a PostgreSQL table, replacing it if it already exists."""
+"""Write a workflow's data to a PostgreSQL table, adding to it if it already exists."""
 
 from __future__ import annotations
 
@@ -18,7 +18,10 @@ def write_to_db(
     conn_id: str = "my_postgres",
     user_id: Optional[str] = None,
 ) -> None:
-    """Write a DataFrame to a PostgreSQL table.
+    """Append a DataFrame to a PostgreSQL table, creating the table if there is none.
+
+    Rows are added as they are: nothing is matched against what the table already holds, so a
+    workflow that runs twice writes its rows twice.
 
     Args:
         data: A dict keyed by table name, holding the records to write under ``table_name``.
@@ -33,6 +36,6 @@ def write_to_db(
     hook = PostgresHook(postgres_conn_id=scoped_connection_id(user_id, conn_id))
     engine = hook.get_sqlalchemy_engine()
     try:
-        frame.to_sql(table_name, engine, if_exists="replace", index=False)
+        frame.to_sql(table_name, engine, if_exists="append", index=False)
     finally:
         engine.dispose()

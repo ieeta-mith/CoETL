@@ -2,7 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Copy, Download, Eye, Pencil, Trash2, Upload } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Copy, Download, Eye, Pencil, Play, Trash2, Upload } from "lucide-react";
 import type { WorkflowSummary } from "@/types/workflow";
 
 type SortKey = "name" | "status" | "last_edit" | "last_run";
@@ -141,6 +141,9 @@ export function WorkflowTable({ workflows, busy, onCopy, onDownload, onDelete, o
                   <td>{formatDate(workflow.last_run)}</td>
                   <td>
                     <div className="flex justify-end gap-1">
+                      <Link href={`/workflow/execute/${workflow.slug}`} className="btn btn-ghost btn-sm text-primary" aria-label={`Run ${workflow.name}`} title="Run">
+                        <Play className="h-4 w-4" />
+                      </Link>
                       <Link href={`/workflow/editor/${workflow.slug}`} className="btn btn-ghost btn-sm" aria-label={`Edit ${workflow.name}`} title="Edit">
                         <Pencil className="h-4 w-4" />
                       </Link>

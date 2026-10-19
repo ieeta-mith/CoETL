@@ -1,4 +1,4 @@
-export type ConfigFieldType = "string" | "file" | "boolean" | "radio" | "select" | "task_reference"
+export type ConfigFieldType = "string" | "password" | "file" | "boolean" | "radio" | "select" | "task_reference"
 
 export interface ConfigField {
   name: string

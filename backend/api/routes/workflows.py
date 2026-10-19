@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from fastapi.concurrency import run_in_threadpool
@@ -21,7 +22,16 @@ from api.services.workflows import StoreError, WorkflowExists, WorkflowNotFound,
 from api.utils.auth import CurrentUser, get_current_user
 from api.utils.connections import ConnectionRejected
 from api.utils.connections import prepare as prepare_connections
-from api.utils.dag_factory import DagValidationError, build_dag_id, generate_dag, remove_dag, render_dag
+from api.utils.dag_factory import (
+    DagValidationError,
+    build_dag_id,
+    dag_file_modified,
+    dag_file_relative,
+    generate_dag,
+    remove_dag,
+    render_dag,
+)
+from api.utils.schedule import ScheduleRejected, execution_mode
 from api.utils.uploads import MAX_UPLOAD_BYTES, UploadRejected, validate_filename
 
 logger = logging.getLogger(__name__)
@@ -242,6 +252,79 @@ async def update_workflow(
     dag_id = await _publish(request, current_user, {**redacted, "dag_id": row["name"]}, connections)
     logger.info("Updated workflow %s for user %s", slug, current_user.id)
     return {"status": "success", "message": "Workflow compiled", "dag_id": dag_id, "name": row["name"], "slug": slug}
+
+
+@router.post("/{slug}/execute")
+async def execute_workflow(
+    workflow: WorkflowAirflow,
+    request: Request,
+    slug: str = SLUG,
+    current_user: CurrentUser = Depends(get_current_user),
+    store: WorkflowStore = Depends(get_store),
+) -> dict:
+    """Run a workflow now, or leave it to run at the time or times it names.
+
+    The values submitted are what runs: they are validated as a new workflow is, saved as the
+    workflow's definition (without connection details) and compiled, so the DAG, the stored
+    definition and a download of it all agree. A workflow with no schedule is run at once; one with
+    a schedule is left for Airflow to run, and any schedule it had before is replaced by this one.
+    """
+    if _slug_of(workflow.dag_id.strip()) != slug:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "A workflow cannot be renamed")
+    try:
+        mode = execution_mode(workflow.schedule, workflow.start_date)
+    except ScheduleRejected as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+
+    redacted, connections = await _prepare(request, current_user, workflow.model_dump())
+    try:
+        row = await store.update(current_user, slug, _definition(redacted))
+    except WorkflowNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
+    except StoreError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
+
+    state = request.app.state
+    dag_id = await _publish(request, current_user, {**redacted, "dag_id": row["name"]}, connections)
+
+    # Airflow has to have read the file as it now stands before a run is started from it.
+    modified = await run_in_threadpool(
+        dag_file_modified, dag_id, current_user.id, output_dir=state.settings.dag_output_dir
+    )
+    await state.airflow.wait_for_dag_parse(
+        dag_id,
+        modified,
+        file=dag_file_relative(dag_id, current_user.id, output_dir=state.settings.dag_output_dir),
+    )
+
+    if mode != "now":
+        await _record(store, current_user, slug, "queued")
+        logger.info("Scheduled workflow %s for user %s (%s)", slug, current_user.id, mode)
+        message = "Workflow scheduled" if mode == "later" else "Workflow scheduled to repeat"
+        return {"status": "success", "message": message, "dag_id": dag_id, "mode": mode, "run": None}
+
+    started = datetime.now(timezone.utc)
+    run = await state.airflow.trigger_dag_run(dag_id)
+    run_id = run["dag_run_id"]
+    await _record(store, current_user, slug, "running", started)
+    reached = await state.airflow.wait_for_dag_run(dag_id, run_id)
+    await _record(store, current_user, slug, reached)
+    logger.info("Ran workflow %s for user %s: %s", slug, current_user.id, reached)
+    return {
+        "status": "success",
+        "message": "Workflow ran" if reached == "success" else "Workflow started",
+        "dag_id": dag_id,
+        "mode": mode,
+        "run": {"dag_run_id": run_id, "state": reached},
+    }
+
+
+async def _record(store: WorkflowStore, user: CurrentUser, slug: str, status_: str, ran_at=None) -> None:
+    """Note the run on the workflow. It is a label, so failing to write it does not fail the run."""
+    try:
+        await store.record_run(user, slug, status_, ran_at)
+    except (WorkflowNotFound, StoreError):
+        logger.warning("Could not record the state of workflow %s for user %s", slug, user.id)
 
 
 @router.delete("/{slug}")

@@ -2,6 +2,7 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { X, GripVertical } from "lucide-react";
 import { WorkflowComponent } from "@/components/airflow-tasks/types";
+import { colorForType } from "@/lib/taskColor";
 
 type Props = {
   item: WorkflowComponent;
@@ -21,7 +22,7 @@ export const SortableItem: React.FC<Props> = ({
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
-    borderLeft: `4px solid ${getColorForType(item.type)}`,
+    borderLeft: `4px solid ${colorForType(item.type)}`,
     opacity: isOverlay ? 0.8 : 1,
     cursor: isOverlay ? "grabbing" : "default",
     zIndex: isOverlay ? 999 : "auto",
@@ -73,12 +74,3 @@ export const SortableItem: React.FC<Props> = ({
     </div>
   );
 };
-
-function getColorForType(type: string): string {
-  const colors: Record<string, string> = {
-    Extraction: "#3b82f6",
-    Transformation: "#10b981",
-    Loading: "#f59e0b",
-  };
-  return colors[type] || "#6b7280";
-}

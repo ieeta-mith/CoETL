@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import json
+from datetime import datetime, timezone
 
 import httpx
 import pytest
@@ -200,6 +201,138 @@ def test_waiting_for_a_dag_gives_up():
     with pytest.raises(AirflowAPIError) as raised:
         call(client, client.wait_for_dag("w", timeout=0, interval=0))
     assert raised.value.status_code == 504
+
+
+SINCE = datetime(2026, 10, 19, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def parsed(at: str, **extra) -> httpx.Response:
+    return httpx.Response(200, json={"dag_id": "w", "last_parsed_time": at, "has_import_errors": False, **extra})
+
+
+def test_waiting_for_a_parse_returns_once_the_file_has_been_read_again():
+    """A DAG that exists is not enough: its file has just been rewritten, and the old version is
+    what a run would start from until Airflow reads the new one."""
+    client, airflow = build(
+        {
+            "GET /api/v2/dags/w": [
+                parsed("2026-10-19T11:59:30Z"),
+                parsed("2026-10-19T11:59:59.9Z"),
+                parsed("2026-10-19T12:00:05Z"),
+            ]
+        }
+    )
+    dag = call(client, client.wait_for_dag_parse("w", SINCE, timeout=5, interval=0))
+    assert dag["last_parsed_time"] == "2026-10-19T12:00:05Z"
+    assert airflow.paths.count("GET /api/v2/dags/w") == 3
+
+
+def test_a_new_dag_is_waited_for_as_well():
+    client, _ = build(
+        {"GET /api/v2/dags/w": [httpx.Response(404, json={"detail": "no"}), parsed("2026-10-19T12:00:01Z")]}
+    )
+    assert call(client, client.wait_for_dag_parse("w", SINCE, timeout=5, interval=0))["dag_id"] == "w"
+
+
+def test_a_time_without_an_offset_is_read_as_utc():
+    client, _ = build({"GET /api/v2/dags/w": [parsed("2026-10-19T12:00:01")]})
+    call(client, client.wait_for_dag_parse("w", SINCE, timeout=5, interval=0))
+
+
+FILE = "users/user_1/user_1_w.py"
+
+
+def import_errors(*entries) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "import_errors": [{"filename": name, "timestamp": at, "stack_trace": "SECRET-SOURCE"} for name, at in entries],
+            "total_entries": len(entries),
+        },
+    )
+
+
+def test_a_file_that_cannot_be_imported_is_an_error_not_a_run_of_the_old_version():
+    """The parse time of a file that fails to import does not move, so it is the import error
+    recorded after the rewrite that says so."""
+    client, airflow = build(
+        {
+            "GET /api/v2/dags/w": [parsed("2026-10-19T11:00:00Z", has_import_errors=True)],
+            "GET /api/v2/importErrors": [import_errors((FILE, "2026-10-19T12:00:03Z"))],
+        }
+    )
+    with pytest.raises(AirflowAPIError) as raised:
+        call(client, client.wait_for_dag_parse("w", SINCE, file=FILE, timeout=5, interval=0))
+    assert raised.value.status_code == 502
+    [request] = [r for r in airflow.requests if r.url.path.endswith("/importErrors")]
+    assert request.url.params["filename_pattern"] == FILE
+
+
+def test_a_new_dag_whose_file_cannot_be_imported_is_an_error_too():
+    client, _ = build(
+        {
+            "GET /api/v2/dags/w": [httpx.Response(404, json={"detail": "no"})],
+            "GET /api/v2/importErrors": [import_errors((FILE, "2026-10-19T12:00:03Z"))],
+        }
+    )
+    with pytest.raises(AirflowAPIError) as raised:
+        call(client, client.wait_for_dag_parse("w", SINCE, file=FILE, timeout=5, interval=0))
+    assert raised.value.status_code == 502
+
+
+def test_an_import_error_from_before_the_rewrite_is_not_held_against_it():
+    client, _ = build(
+        {
+            "GET /api/v2/dags/w": [
+                parsed("2026-10-19T11:00:00Z", has_import_errors=True),
+                parsed("2026-10-19T12:00:01Z"),
+            ],
+            "GET /api/v2/importErrors": [import_errors((FILE, "2026-10-19T11:00:00Z"))],
+        }
+    )
+    call(client, client.wait_for_dag_parse("w", SINCE, file=FILE, timeout=5, interval=0))
+
+
+def test_another_files_import_error_is_not_held_against_this_one():
+    client, _ = build(
+        {
+            "GET /api/v2/dags/w": [parsed("2026-10-19T11:00:00Z"), parsed("2026-10-19T12:00:01Z")],
+            "GET /api/v2/importErrors": [import_errors(("users/user_2/user_2_w.py", "2026-10-19T12:00:03Z"))],
+        }
+    )
+    call(client, client.wait_for_dag_parse("w", SINCE, file=FILE, timeout=5, interval=0))
+
+
+def test_the_text_of_an_import_error_is_not_logged(caplog):
+    client, _ = build(
+        {
+            "GET /api/v2/dags/w": [httpx.Response(404, json={"detail": "no"})],
+            "GET /api/v2/importErrors": [import_errors((FILE, "2026-10-19T12:00:03Z"))],
+        }
+    )
+    with caplog.at_level(logging.DEBUG), pytest.raises(AirflowAPIError):
+        call(client, client.wait_for_dag_parse("w", SINCE, file=FILE, timeout=5, interval=0))
+    assert "SECRET-SOURCE" not in caplog.text
+
+
+def test_waiting_for_a_parse_gives_up():
+    client, _ = build({"GET /api/v2/dags/w": [parsed("2026-10-19T11:00:00Z")]})
+    with pytest.raises(AirflowAPIError) as raised:
+        call(client, client.wait_for_dag_parse("w", SINCE, timeout=0, interval=0))
+    assert raised.value.status_code == 504
+
+
+def test_a_dag_with_no_parse_time_is_not_taken_for_current():
+    client, _ = build({"GET /api/v2/dags/w": [httpx.Response(200, json={"dag_id": "w", "last_parsed_time": None})]})
+    with pytest.raises(AirflowAPIError):
+        call(client, client.wait_for_dag_parse("w", SINCE, timeout=0, interval=0))
+
+
+def test_an_unexpected_answer_while_waiting_for_a_parse_is_an_error():
+    client, _ = build({"GET /api/v2/dags/w": [httpx.Response(500, json={"detail": "boom"})]})
+    with pytest.raises(AirflowAPIError) as raised:
+        call(client, client.wait_for_dag_parse("w", SINCE, timeout=5, interval=0))
+    assert raised.value.status_code == 502
 
 
 def test_waiting_for_a_run_returns_the_state_it_finished_in():

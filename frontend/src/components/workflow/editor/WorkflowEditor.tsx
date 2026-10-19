@@ -36,6 +36,9 @@ export default function WorkflowEditor({ slug: initialSlug }: { slug?: string })
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [unavailable, setUnavailable] = useState<string[]>([]);
+  // Compiling again replaces the DAG, so a workflow that has a schedule has to be sent with it or
+  // editing it would quietly stop it. The schedule itself is set where the workflow is run.
+  const [when, setWhen] = useState<{ schedule: string | null; start_date: string | null }>({ schedule: null, start_date: null });
 
   const editing = slug !== undefined;
 
@@ -50,6 +53,7 @@ export default function WorkflowEditor({ slug: initialSlug }: { slug?: string })
         setWorkflowName(workflow.name);
         setWorkflowItems(items);
         setUnavailable(missing);
+        setWhen({ schedule: workflow.schedule, start_date: workflow.start_date });
       })
       .catch((err) => {
         if (!cancelled) setLoadError(err instanceof Error ? err.message : "Could not load the workflow.");
@@ -93,7 +97,7 @@ export default function WorkflowEditor({ slug: initialSlug }: { slug?: string })
     setSaving(true);
     setNotice(null);
     try {
-      const submission = toSubmission(workflowName.trim(), workflowItems);
+      const submission = toSubmission(workflowName.trim(), workflowItems, when);
       const saved = slug ? await workflowApi.update(slug, submission) : await workflowApi.create(submission);
       if (!slug) {
         // Now it exists: the address says so, and the next save replaces it instead of creating it.
