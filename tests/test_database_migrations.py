@@ -243,3 +243,136 @@ def test_two_names_that_build_the_same_dag_id_cannot_both_exist_for_one_user():
 
 def test_a_users_workflows_go_with_the_user():
     assert re.search(r"user_id\s+uuid\s+NOT\s+NULL\s+REFERENCES\s+public\.profiles\s*\(id\)\s+ON\s+DELETE\s+CASCADE", _all_sql())
+
+
+# --- sharing ---------------------------------------------------------------------------------
+
+
+def _current_policies(table: str) -> dict[str, str]:
+    """The policies a table ends up with once every migration has run: a later DROP removes an earlier CREATE."""
+    current: dict[str, str] = {}
+    for statement in re.findall(
+        r"(?:CREATE\s+POLICY|DROP\s+POLICY\s+IF\s+EXISTS)\s+\"[^\"]+\"\s+ON\s+public\.\w+.*?;",
+        _all_sql(),
+        flags=re.DOTALL | re.IGNORECASE,
+    ):
+        name, on = re.search(r"\"([^\"]+)\"\s+ON\s+public\.(\w+)", statement, flags=re.IGNORECASE).groups()
+        if on != table:
+            continue
+        if re.match(r"DROP", statement, flags=re.IGNORECASE):
+            current.pop(name, None)
+        else:
+            current[name] = statement
+    return current
+
+
+def _by_command(table: str) -> dict[str, list[str]]:
+    result: dict[str, list[str]] = {}
+    for policy in _current_policies(table).values():
+        command = re.search(r"FOR\s+(\w+)", policy, flags=re.IGNORECASE).group(1).upper()
+        result.setdefault(command, []).append(policy)
+    return result
+
+
+def test_a_workflow_is_read_by_its_owner_and_its_collaborators_and_changed_by_the_owner_editors_and_executors():
+    policies = _by_command("workflows")
+    assert set(policies) == {"SELECT", "INSERT", "UPDATE", "DELETE"}
+    assert all(len(found) == 1 for found in policies.values()), "one policy for each command, so each is read as one"
+
+    [select] = policies["SELECT"]
+    assert "user_id = (SELECT auth.uid())" in select and re.search(r"coetl_access\.workflow_role\(id\)\s+IS\s+NOT\s+NULL", select)
+    [update] = policies["UPDATE"]
+    assert update.count("coetl_access.workflow_role(id) IN ('editor', 'executor')") == 2, "in both USING and WITH CHECK, and for no other role"
+    assert "'analyst'" not in update and "'viewer'" not in update
+
+
+def test_an_executor_can_update_a_workflow_only_through_a_guard_that_keeps_its_structure():
+    """Executors modify parameters, not structure; the database holds them to that, not only the API."""
+    text = sql(MIGRATIONS_DIR / "0006_executors_modify_parameters.sql")
+    assert re.search(r"CREATE\s+TRIGGER\s+guard_executor_changes\s+BEFORE\s+UPDATE\s+ON\s+public\.workflows\s+FOR\s+EACH\s+ROW", text, flags=re.IGNORECASE)
+    guard = re.search(r"FUNCTION\s+coetl_access\.guard_executor_changes\(\).*?\$\$;", text, flags=re.DOTALL | re.IGNORECASE).group(0)
+    assert "= 'executor'" in guard, "it holds executors to it, and not editors or the owner"
+    assert "workflow_shape(NEW.definition) IS DISTINCT FROM" in guard and "NEW.name IS DISTINCT FROM OLD.name" in guard
+    assert "insufficient_privilege" in guard
+    shape = re.search(r"FUNCTION\s+coetl_access\.workflow_shape.*?\$\$;", text, flags=re.DOTALL | re.IGNORECASE).group(0)
+    # What makes a task the task it is, and none of its values.
+    for part in ("'id'", "'type'", "'subtype'", "'content'", "'dependencies'", "'name'", "ORDER BY"):
+        assert part in shape, part
+    assert "'value'" not in shape
+
+
+def test_no_policy_calls_anything_in_the_schema_the_runner_closes():
+    """The runner revokes `coetl` from signed-in users every time it runs, and a policy runs as one."""
+    runner = RUNNER.read_text(encoding="utf-8")
+    assert re.search(r"REVOKE\s+ALL\s+ON\s+SCHEMA\s+coetl\s+FROM[^;]*authenticated", runner)
+    for table in ("workflows", "workflow_collaborators", "profiles"):
+        for policy in _current_policies(table).values():
+            assert not re.search(r"\bcoetl\.\w+\(", policy), policy[:80]
+
+
+def test_the_schema_the_policy_helpers_live_in_is_usable_by_signed_in_users_alone_and_not_exposed():
+    text = sql(MIGRATIONS_DIR / "0005_workflow_collaborators.sql")
+    assert re.search(r"REVOKE\s+ALL\s+ON\s+SCHEMA\s+coetl_access\s+FROM\s+PUBLIC,\s*anon", text, flags=re.IGNORECASE)
+    assert re.search(r"GRANT\s+USAGE\s+ON\s+SCHEMA\s+coetl_access\s+TO\s+authenticated\s*;", text, flags=re.IGNORECASE)
+    compose = (REPO_ROOT / "supabase" / "docker-compose.yml").read_text(encoding="utf-8")
+    exposed = re.search(r"PGRST_DB_SCHEMAS:\s*(.+)", compose).group(1)
+    assert "coetl" not in exposed, "the REST API serves what is in an exposed schema"
+
+
+def test_only_the_owner_can_create_or_delete_a_workflow():
+    policies = _by_command("workflows")
+    for command in ("INSERT", "DELETE"):
+        [policy] = policies[command]
+        assert "user_id = (SELECT auth.uid())" in policy
+        assert "workflow_role" not in policy and "workflow_collaborators" not in policy
+
+
+def test_every_workflow_policy_is_for_signed_in_users_only():
+    for policy in _current_policies("workflows").values():
+        assert re.search(r"TO\s+authenticated", policy, flags=re.IGNORECASE), policy[:80]
+
+
+def test_sharing_is_managed_by_the_owner_and_an_invitee_can_only_read_and_leave():
+    policies = _by_command("workflow_collaborators")
+    assert set(policies) == {"SELECT", "INSERT", "UPDATE", "DELETE"}
+    for found in policies.values():
+        for policy in found:
+            assert re.search(r"TO\s+authenticated", policy, flags=re.IGNORECASE), policy[:80]
+
+    [insert] = policies["INSERT"]
+    assert "coetl_access.owns_workflow(workflow_id)" in insert, "sharing is the owner's to do"
+    assert re.search(r"email\s*<>\s*lower\(", insert), "an owner is not their own collaborator"
+    [update] = policies["UPDATE"]
+    assert update.count("coetl_access.owns_workflow(workflow_id)") == 2 and "auth.jwt()" not in update, "an invitee cannot change a role"
+    [select] = policies["SELECT"]
+    [delete] = policies["DELETE"]
+    for policy in (select, delete):
+        assert "coetl_access.owns_workflow(workflow_id)" in policy
+        assert "email = lower((SELECT auth.jwt() ->> 'email'))" in policy, "an invitee sees and removes their own entry only"
+
+
+def test_what_a_collaborator_row_can_hold_is_bounded_and_cannot_name_the_owner_role():
+    text = sql(MIGRATIONS_DIR / "0005_workflow_collaborators.sql")
+    assert re.search(r"role\s+IN\s*\('editor',\s*'executor',\s*'analyst',\s*'viewer'\)", text)
+    assert "'owner'" not in text.split("CHECK (role IN")[1].split(")")[0]
+    assert re.search(r"email\s*=\s*lower\(email\)", text) and re.search(r"UNIQUE\s*\(workflow_id,\s*email\)", text)
+    assert re.search(r"workflow_id\s+bigint\s+NOT\s+NULL\s+REFERENCES\s+public\.workflows\s*\(id\)\s+ON\s+DELETE\s+CASCADE", text)
+    assert re.search(r">=\s*50", text), "a workflow is not a list of people of any length"
+
+
+def test_a_collaborator_can_change_the_role_and_nothing_else_and_cannot_pick_the_row_id():
+    text = sql(MIGRATIONS_DIR / "0005_workflow_collaborators.sql")
+    update = re.search(r"GRANT\s+UPDATE\s*\(([^)]*)\)\s+ON\s+public\.workflow_collaborators", text, flags=re.IGNORECASE)
+    insert = re.search(r"GRANT\s+INSERT\s*\(([^)]*)\)\s+ON\s+public\.workflow_collaborators", text, flags=re.IGNORECASE)
+    assert [c.strip() for c in update.group(1).split(",")] == ["role"]
+    assert "id" not in [c.strip() for c in insert.group(1).split(",")]
+    assert not re.search(r"GRANT\s+(ALL|UPDATE|INSERT)\s+ON\s+(TABLE\s+)?public\.workflow_collaborators", text, flags=re.IGNORECASE)
+
+
+def test_the_helpers_the_policies_use_can_be_called_by_signed_in_users_alone():
+    text = sql(MIGRATIONS_DIR / "0005_workflow_collaborators.sql")
+    assert re.search(r"REVOKE\s+ALL\s+ON\s+FUNCTION\s+coetl_access\.owns_workflow\(bigint\),\s*coetl_access\.workflow_role\(bigint\)\s+FROM\s+PUBLIC", text, flags=re.IGNORECASE)
+    grant = re.search(r"GRANT\s+EXECUTE\s+ON\s+FUNCTION[^;]*TO\s+(\w+)", text, flags=re.IGNORECASE)
+    assert grant and grant.group(1) == "authenticated"
+    # They answer about the caller: the owner of a workflow and the caller's own role, nothing about anyone else.
+    assert "auth.uid()" in text.split("coetl_access.owns_workflow")[1] and "auth.jwt()" in text.split("coetl_access.workflow_role")[1]
