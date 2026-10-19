@@ -78,6 +78,10 @@ export const workflowApi = {
   // Store an input file for the user's workflows to read; answers with the name it is stored under.
   uploadFile: (file: File) => apiClient.upload<{ status: string; filename: string; size: number }>("/api/workflows/file_input", file),
 
+  // Stop a schedule from starting runs, or let it again. Runs started by hand are not affected.
+  pause: (slug: string) => apiClient.post<{ status: string; paused: boolean }>(`${path(slug)}/schedule/pause`),
+  resume: (slug: string) => apiClient.post<{ status: string; paused: boolean }>(`${path(slug)}/schedule/resume`),
+
   remove: (slug: string) => apiClient.delete<{ status: string; message: string }>(path(slug)),
   copy: (slug: string) => apiClient.post<Saved>(`${path(slug)}/copy`),
   download: (slug: string) => apiClient.download(`${path(slug)}/download`),

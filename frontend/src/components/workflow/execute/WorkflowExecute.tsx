@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, History, Play } from "lucide-react";
+import { ArrowLeft, History, Pause, Play } from "lucide-react";
 import { toSubmission, workflowApi, type Execution } from "@/api/workflows";
 import type { TaskConfig, WorkflowComponent } from "@/components/airflow-tasks/types";
 import { ConfigSidebar } from "@/components/workflow/ConfigSidebar";
@@ -29,6 +29,8 @@ export default function WorkflowExecute({ slug }: { slug: string }) {
   const [items, setItems] = useState<WorkflowComponent[]>([]);
   const [unavailable, setUnavailable] = useState<string[]>([]);
   const [current, setCurrent] = useState<string | null>(null);
+  const [paused, setPaused] = useState<boolean | null>(null);
+  const [pausing, setPausing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
@@ -51,6 +53,7 @@ export default function WorkflowExecute({ slug }: { slug: string }) {
         setItems(tasks);
         setUnavailable(missing);
         setCurrent(workflow.schedule);
+        setPaused(workflow.paused);
       })
       .catch((err) => {
         if (!cancelled) setLoadError(err instanceof Error ? err.message : "Could not load the workflow.");
@@ -82,6 +85,19 @@ export default function WorkflowExecute({ slug }: { slug: string }) {
     dialog.current?.showModal();
   };
 
+  const togglePause = async () => {
+    setPausing(true);
+    try {
+      const outcome = paused ? await workflowApi.resume(slug) : await workflowApi.pause(slug);
+      setPaused(outcome.paused);
+      toast(outcome.paused ? "The schedule is paused." : "The schedule is running again.", "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not change the schedule.", "error");
+    } finally {
+      setPausing(false);
+    }
+  };
+
   const run = async () => {
     dialog.current?.close();
     setRunning(true);
@@ -90,6 +106,8 @@ export default function WorkflowExecute({ slug }: { slug: string }) {
       const when = toPayload(schedule);
       const outcome: Execution = await workflowApi.execute(slug, toSubmission(name, items, when));
       setCurrent(when.schedule);
+      // Choosing a schedule lets a paused one run again; having none leaves nothing to pause.
+      setPaused(when.schedule ? false : null);
       // The connection's password is stored with Airflow now; it need not stay in this page.
       setItems((all) => all.map((task) => ({ ...task, config: task.config.map((f) => (f.type === "password" ? { ...f, value: "" } : f)) })));
 
@@ -156,8 +174,17 @@ export default function WorkflowExecute({ slug }: { slug: string }) {
       {current && (
         <div role="status" className="alert alert-info alert-soft">
           <span>
-            This workflow is scheduled (<code>{current}</code>). Running it with another schedule replaces that one.
+            This workflow is scheduled (<code>{current}</code>).{" "}
+            {paused
+              ? "The schedule is paused, so it starts no runs until you resume it."
+              : "Running it with another schedule replaces that one."}
           </span>
+          {paused !== null && (
+            <button type="button" className="btn btn-sm" disabled={pausing || running} onClick={togglePause}>
+              {pausing ? <span className="loading loading-spinner loading-xs" /> : paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+              {paused ? "Resume" : "Pause"}
+            </button>
+          )}
         </div>
       )}
 
