@@ -181,6 +181,29 @@ def test_triggering_a_conflicting_run_reports_the_conflict():
 # --- waiting -------------------------------------------------------------------------------
 
 
+def test_a_schedule_is_paused_by_changing_only_that_field():
+    client, airflow = build({"PATCH /api/v2/dags/w": [httpx.Response(200, json={"dag_id": "w", "is_paused": True})]})
+    call(client, client.set_paused("w", True))
+
+    [request] = [r for r in airflow.requests if r.method == "PATCH"]
+    assert request.url.params["update_mask"] == "is_paused"
+    assert json.loads(request.content) == {"is_paused": True}
+
+
+def test_a_schedule_is_resumed_with_false():
+    client, airflow = build({"PATCH /api/v2/dags/w": [httpx.Response(200, json={})]})
+    call(client, client.set_paused("w", False))
+    assert json.loads([r for r in airflow.requests if r.method == "PATCH"][0].content) == {"is_paused": False}
+
+
+@pytest.mark.parametrize(("answered", "reported"), [(404, 404), (422, 502), (500, 502)])
+def test_pausing_a_dag_that_airflow_refuses_is_an_error(answered, reported, caplog):
+    client, _ = build({"PATCH /api/v2/dags/w": [httpx.Response(answered, json={"detail": "SECRET-DETAIL"})]})
+    with caplog.at_level(logging.DEBUG), pytest.raises(AirflowAPIError) as raised:
+        call(client, client.set_paused("w", True))
+    assert raised.value.status_code == reported and "SECRET-DETAIL" not in caplog.text
+
+
 def test_waiting_for_a_dag_polls_until_it_is_registered():
     """A DAG file exists before Airflow has parsed it, so triggering it straight away races."""
     client, airflow = build(

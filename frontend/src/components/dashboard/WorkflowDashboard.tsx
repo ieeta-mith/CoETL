@@ -67,7 +67,11 @@ export function WorkflowDashboard() {
     () =>
       (workflows ?? []).map((workflow) => {
         const run = latest[workflow.slug];
-        return run ? { ...workflow, status: run.state ?? workflow.status, last_run: run.start_date ?? run.run_after ?? workflow.last_run } : workflow;
+        if (!run) return workflow;
+        // A paused schedule is not a run's state, and is what the person most needs to see: the latest
+        // run says nothing about whether the next one will start.
+        const status = workflow.status === "paused" ? "paused" : run.state ?? workflow.status;
+        return { ...workflow, status, last_run: run.start_date ?? run.run_after ?? workflow.last_run };
       }),
     [workflows, latest]
   );

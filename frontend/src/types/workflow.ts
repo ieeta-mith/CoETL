@@ -22,5 +22,7 @@ export interface StoredTask {
 export interface WorkflowDetail extends WorkflowSummary {
   schedule: string | null;
   start_date: string | null;
+  // Whether the schedule is paused; null when there is no schedule or Airflow could not say.
+  paused: boolean | null;
   tasks: StoredTask[];
 }

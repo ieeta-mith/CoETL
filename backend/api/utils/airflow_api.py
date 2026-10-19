@@ -217,6 +217,19 @@ class AirflowClient:
         """Fetch a DAG's metadata."""
         return await self._json("GET", f"/dags/{_part(dag_id)}")
 
+    async def set_paused(self, dag_id: str, paused: bool) -> None:
+        """Stop a DAG's schedule from creating runs, or let it again. A run started by hand is not affected."""
+        response = await self._request(
+            "PATCH",
+            f"/dags/{_part(dag_id)}",
+            params={"update_mask": "is_paused"},
+            json={"is_paused": paused},
+        )
+        if response.status_code >= 400:
+            logger.error("Airflow answered %s changing whether DAG %s is paused", response.status_code, dag_id)
+            status = response.status_code if response.status_code == 404 else 502
+            raise AirflowAPIError("Airflow request failed", status_code=status)
+
     async def wait_for_dag(
         self,
         dag_id: str,
