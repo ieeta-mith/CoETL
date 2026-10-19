@@ -19,6 +19,7 @@ from starlette.datastructures import UploadFile
 from api.schemas.workflow import WorkflowAirflow
 from api.services.storage import StorageError, UploadStorage
 from api.services.workflows import StoreError, WorkflowExists, WorkflowNotFound, WorkflowStore
+from api.utils.airflow_api import AirflowAPIError
 from api.utils.auth import CurrentUser, get_current_user
 from api.utils.connections import ConnectionRejected
 from api.utils.connections import prepare as prepare_connections
@@ -215,16 +216,32 @@ async def upload_workflow(
 
 @router.get("/{slug}")
 async def get_workflow(
+    request: Request,
     slug: str = SLUG,
     current_user: CurrentUser = Depends(get_current_user),
     store: WorkflowStore = Depends(get_store),
 ) -> dict:
     try:
-        return _detail(await store.get(current_user, slug))
+        detail = _detail(await store.get(current_user, slug))
     except WorkflowNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
     except StoreError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
+    detail["paused"] = await _is_paused(request, current_user, slug) if detail["schedule"] else None
+    return detail
+
+
+async def _is_paused(request: Request, user: CurrentUser, slug: str) -> bool | None:
+    """Whether the workflow's schedule is paused, or None if Airflow cannot say.
+
+    A page that shows a workflow is not stopped by Airflow being slow to answer.
+    """
+    try:
+        dag = await request.app.state.airflow.get_dag(build_dag_id(slug, user.id))
+    except AirflowAPIError:
+        logger.warning("Could not tell whether workflow %s of user %s is paused", slug, user.id)
+        return None
+    return bool(dag.get("is_paused"))
 
 
 @router.put("/{slug}")
@@ -291,11 +308,15 @@ async def execute_workflow(
     modified = await run_in_threadpool(
         dag_file_modified, dag_id, current_user.id, output_dir=state.settings.dag_output_dir
     )
-    await state.airflow.wait_for_dag_parse(
+    dag = await state.airflow.wait_for_dag_parse(
         dag_id,
         modified,
         file=dag_file_relative(dag_id, current_user.id, output_dir=state.settings.dag_output_dir),
     )
+    # Compiling again does not change whether a DAG is paused, so a workflow whose schedule was paused
+    # would be given a new one that never runs. Choosing a schedule is asking for it to run.
+    if dag.get("is_paused"):
+        await state.airflow.set_paused(dag_id, False)
 
     if mode != "now":
         await _record(store, current_user, slug, "queued")
@@ -317,6 +338,51 @@ async def execute_workflow(
         "mode": mode,
         "run": {"dag_run_id": run_id, "state": reached},
     }
+
+
+async def _set_schedule_paused(
+    request: Request, user: CurrentUser, store: WorkflowStore, slug: str, paused: bool
+) -> dict:
+    try:
+        row = await store.get(user, slug)
+    except WorkflowNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
+    except StoreError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
+    if not (row.get("definition") or {}).get("schedule"):
+        raise HTTPException(status.HTTP_409_CONFLICT, "This workflow has no schedule")
+
+    try:
+        await request.app.state.airflow.set_paused(build_dag_id(slug, user.id), paused)
+    except AirflowAPIError as exc:
+        if exc.status_code == status.HTTP_404_NOT_FOUND:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Airflow has not loaded this workflow yet") from exc
+        raise
+    await _record(store, user, slug, "paused" if paused else "queued")
+    logger.info("%s the schedule of workflow %s for user %s", "Paused" if paused else "Resumed", slug, user.id)
+    return {"status": "success", "paused": paused}
+
+
+@router.post("/{slug}/schedule/pause")
+async def pause_schedule(
+    request: Request,
+    slug: str = SLUG,
+    current_user: CurrentUser = Depends(get_current_user),
+    store: WorkflowStore = Depends(get_store),
+) -> dict:
+    """Stop a workflow's schedule from starting runs. A run started by hand still works."""
+    return await _set_schedule_paused(request, current_user, store, slug, True)
+
+
+@router.post("/{slug}/schedule/resume")
+async def resume_schedule(
+    request: Request,
+    slug: str = SLUG,
+    current_user: CurrentUser = Depends(get_current_user),
+    store: WorkflowStore = Depends(get_store),
+) -> dict:
+    """Let a paused schedule start runs again. Runs it missed while paused are not made up."""
+    return await _set_schedule_paused(request, current_user, store, slug, False)
 
 
 async def _record(store: WorkflowStore, user: CurrentUser, slug: str, status_: str, ran_at=None) -> None:

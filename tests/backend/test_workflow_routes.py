@@ -82,6 +82,10 @@ class FakeAirflow:
         self.triggered: list[str] = []
         self.run_state = "success"
         self.unloadable = False
+        self.paused = False
+        self.pauses: list[tuple[str, bool]] = []
+        self.dag_missing = False
+        self.unreadable = False
 
     async def upsert_connection(self, connection_id, **details):
         if self.refuse:
@@ -96,7 +100,24 @@ class FakeAirflow:
         if self.unloadable:
             raise AirflowAPIError("The workflow could not be loaded", status_code=502)
         self.parsed.append((dag_id, since, kwargs.get("file")))
-        return {"dag_id": dag_id}
+        return {"dag_id": dag_id, "is_paused": self.paused}
+
+    async def get_dag(self, dag_id):
+        from api.utils.airflow_api import AirflowAPIError
+
+        if self.unreadable:
+            raise AirflowAPIError("Airflow is unavailable", status_code=503)
+        if self.dag_missing:
+            raise AirflowAPIError("Airflow request failed", status_code=404)
+        return {"dag_id": dag_id, "is_paused": self.paused}
+
+    async def set_paused(self, dag_id, paused):
+        from api.utils.airflow_api import AirflowAPIError
+
+        if self.dag_missing:
+            raise AirflowAPIError("Airflow request failed", status_code=404)
+        self.pauses.append((dag_id, paused))
+        self.paused = paused
 
     async def trigger_dag_run(self, dag_id, **kwargs):
         self.triggered.append(dag_id)
@@ -1133,4 +1154,100 @@ def test_the_log_of_a_run_names_the_workflow_and_never_its_values(client, airflo
 
     assert "my_workflow" in caplog.text
     assert "patients-with-a-diagnosis" not in caplog.text
+
+
+# --- pausing a schedule ---------------------------------------------------------------------
+
+PAUSE = "/api/workflows/my_workflow/schedule/pause"
+RESUME = "/api/workflows/my_workflow/schedule/resume"
+MY_DAG = f"user_{ALICE_ID.replace('-', '_')}_my_workflow"
+
+
+def scheduled(client):
+    saved(client)
+    assert execute(client, schedule="0 9 * * *").status_code == 200
+
+
+def test_a_schedule_can_be_paused_and_resumed(client, airflow, store_fake):
+    scheduled(client)
+
+    assert client.post(PAUSE, headers=bearer(ALICE)).json() == {"status": "success", "paused": True}
+    assert airflow.pauses == [(MY_DAG, True)] and store_fake.rows[0]["status"] == "paused"
+
+    assert client.post(RESUME, headers=bearer(ALICE)).json() == {"status": "success", "paused": False}
+    assert airflow.pauses[-1] == (MY_DAG, False) and store_fake.rows[0]["status"] == "queued"
+
+
+def test_a_workflow_with_no_schedule_has_nothing_to_pause(client, airflow):
+    saved(client)
+    for path in (PAUSE, RESUME):
+        response = client.post(path, headers=bearer(ALICE))
+        assert response.status_code == 409 and response.json() == {"detail": "This workflow has no schedule"}
+    assert airflow.pauses == []
+
+
+@pytest.mark.parametrize("path", [PAUSE, RESUME])
+def test_pausing_needs_a_signed_in_user(client, airflow, path):
+    scheduled(client)
+    assert client.post(path).status_code == 401
+    assert airflow.pauses == []
+
+
+@pytest.mark.parametrize("path", [PAUSE, RESUME])
+def test_another_users_schedule_cannot_be_paused(client, airflow, path):
+    scheduled(client)
+    response = client.post(path, headers=bearer(BOB))
+    assert response.status_code == 404
+    assert response.json() == client.post("/api/workflows/nothing_here/schedule/pause", headers=bearer(BOB)).json()
+    assert airflow.pauses == []
+
+
+def test_a_workflow_airflow_has_not_loaded_cannot_be_paused_yet(client, airflow, store_fake):
+    scheduled(client)
+    airflow.dag_missing = True
+    response = client.post(PAUSE, headers=bearer(ALICE))
+    assert response.status_code == 409 and store_fake.rows[0]["status"] == "queued"
+
+
+def test_not_being_able_to_note_the_pause_does_not_undo_it(client, airflow, store_fake, caplog):
+    scheduled(client)
+    store_fake.recording_fails = True
+    with caplog.at_level(logging.WARNING):
+        assert client.post(PAUSE, headers=bearer(ALICE)).status_code == 200
+    assert airflow.pauses == [(MY_DAG, True)] and "Could not record" in caplog.text
+
+
+def test_choosing_a_schedule_for_a_paused_workflow_lets_it_run_again(client, airflow):
+    """Compiling again leaves a DAG paused, so a new schedule would never have started a run."""
+    scheduled(client)
+    client.post(PAUSE, headers=bearer(ALICE))
+    airflow.pauses.clear()
+
+    assert execute(client, schedule="0 10 * * *").status_code == 200
+    assert airflow.pauses == [(MY_DAG, False)]
+
+
+def test_a_schedule_that_is_not_paused_is_not_touched_when_it_is_chosen(client, airflow):
+    scheduled(client)
+    execute(client, schedule="0 10 * * *")
+    assert airflow.pauses == []
+
+
+def test_the_workflow_says_whether_its_schedule_is_paused(client, airflow):
+    scheduled(client)
+    assert client.get("/api/workflows/my_workflow", headers=bearer(ALICE)).json()["paused"] is False
+    client.post(PAUSE, headers=bearer(ALICE))
+    assert client.get("/api/workflows/my_workflow", headers=bearer(ALICE)).json()["paused"] is True
+
+
+def test_a_workflow_with_no_schedule_is_not_paused_or_otherwise(client):
+    saved(client)
+    assert client.get("/api/workflows/my_workflow", headers=bearer(ALICE)).json()["paused"] is None
+
+
+def test_a_workflow_is_shown_even_when_airflow_cannot_say_whether_it_is_paused(client, airflow):
+    scheduled(client)
+    airflow.unreadable = True
+    response = client.get("/api/workflows/my_workflow", headers=bearer(ALICE))
+    assert response.status_code == 200 and response.json()["paused"] is None
 
