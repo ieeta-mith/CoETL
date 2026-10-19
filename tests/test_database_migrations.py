@@ -164,6 +164,19 @@ def test_the_uploads_bucket_is_private_and_sized():
     assert "file_size_limit" in text
 
 
+def test_the_uploads_bucket_is_held_to_the_size_the_api_accepts():
+    """The bucket's limit is whatever the last migration to set it said."""
+    limits = [
+        int(match)
+        for path in MIGRATIONS
+        for match in re.findall(r"file_size_limit\s*=\s*(\d+)", sql(path))
+    ]
+    api = (REPO_ROOT / "backend" / "api" / "utils" / "uploads.py").read_text(encoding="utf-8")
+    [megabytes] = re.findall(r"^MAX_UPLOAD_BYTES\s*=\s*(\d+)\s*\*\s*1024\s*\*\s*1024", api, flags=re.MULTILINE)
+
+    assert limits and limits[-1] == int(megabytes) * 1024 * 1024
+
+
 WORKER_TOKEN_SCRIPT = REPO_ROOT / "db" / "generate-worker-token.sh"
 
 

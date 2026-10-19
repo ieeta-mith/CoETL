@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import re
 
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+# Tasks hand data to each other as JSON in Airflow's metadata database, and a CSV is well over twice
+# its size once it is JSON, so what a workflow can carry is bounded by that, not by the disk.
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 # What a request carrying an upload may weigh: the file, plus the framing a multipart body adds.
 MAX_UPLOAD_REQUEST_BYTES = MAX_UPLOAD_BYTES + 1024 * 1024
