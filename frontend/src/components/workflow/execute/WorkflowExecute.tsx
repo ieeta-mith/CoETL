@@ -171,22 +171,31 @@ export default function WorkflowExecute({ slug }: { slug: string }) {
         </div>
       </div>
 
-      {current && (
-        <div role="status" className="alert alert-info alert-soft">
-          <span>
-            This workflow is scheduled (<code>{current}</code>).{" "}
-            {paused
-              ? "The schedule is paused, so it starts no runs until you resume it."
-              : "Running it with another schedule replaces that one."}
-          </span>
-          {paused !== null && (
-            <button type="button" className="btn btn-sm" disabled={pausing || running} onClick={togglePause}>
-              {pausing ? <span className="loading loading-spinner loading-xs" /> : paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
-              {paused ? "Resume" : "Pause"}
-            </button>
+      {/* Always here, so the control does not appear and vanish: it works on a schedule, and says why it cannot when there is none. */}
+      <div role="status" className={`alert ${current ? "alert-info alert-soft" : "alert-soft"}`}>
+        <span>
+          {!current ? (
+            "This workflow has no schedule."
+          ) : (
+            <>
+              This workflow is scheduled (<code>{current}</code>).{" "}
+              {paused
+                ? "The schedule is paused, so it starts no runs until you resume it."
+                : "Running it with another schedule replaces that one."}
+            </>
           )}
-        </div>
-      )}
+        </span>
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={!current || paused === null || pausing || running}
+          title={current ? undefined : "Choose a schedule and run the workflow to have something to pause"}
+          onClick={togglePause}
+        >
+          {pausing ? <span className="loading loading-spinner loading-xs" /> : paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+          {paused ? "Resume" : "Pause"}
+        </button>
+      </div>
 
       {unavailable.length > 0 && (
         <div role="alert" className="alert alert-warning">
