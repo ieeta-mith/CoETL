@@ -266,7 +266,7 @@ export const Registry: TaskRegistry = {
         name: "table name",
         value: "",
         type: "string",
-        placeholder: "My table",
+        placeholder: "My table. Rows are added to it, so a second run adds them again.",
         required: true,
         validation: { message: "Table name is required" }
       },

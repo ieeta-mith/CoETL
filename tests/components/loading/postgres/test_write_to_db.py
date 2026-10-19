@@ -53,18 +53,40 @@ def test_writes_records_to_a_new_table(sqlite_dsn):
     assert [tuple(row) for row in rows] == [(1, "alice"), (2, "bob")]
 
 
-def test_replaces_an_existing_table(sqlite_dsn):
-    call_component(write_to_db, data={"people": [{"id": 1, "name": "alice"}]}, table_name="people", user_id=USER)
-    call_component(write_to_db, data={"people": [{"id": 2, "name": "bob"}]}, table_name="people", user_id=USER)
-
-    engine = sqlalchemy.create_engine(sqlite_dsn)
+def rows_of(dsn, query):
+    engine = sqlalchemy.create_engine(dsn)
     try:
         with engine.connect() as conn:
-            rows = conn.execute(sqlalchemy.text("SELECT id, name FROM people")).fetchall()
+            return [tuple(row) for row in conn.execute(sqlalchemy.text(query)).fetchall()]
     finally:
         engine.dispose()
 
-    assert [tuple(row) for row in rows] == [(2, "bob")]
+
+def test_adds_to_an_existing_table(sqlite_dsn):
+    call_component(write_to_db, data={"people": [{"id": 1, "name": "alice"}]}, table_name="people", user_id=USER)
+    call_component(write_to_db, data={"people": [{"id": 2, "name": "bob"}]}, table_name="people", user_id=USER)
+
+    assert rows_of(sqlite_dsn, "SELECT id, name FROM people ORDER BY id") == [(1, "alice"), (2, "bob")]
+
+
+def test_a_repeated_row_is_written_again(sqlite_dsn):
+    """No key is looked at: running a workflow twice writes its rows twice, by design."""
+    data = {"people": [{"id": 1, "name": "alice"}]}
+    call_component(write_to_db, data=data, table_name="people", user_id=USER)
+    call_component(write_to_db, data=data, table_name="people", user_id=USER)
+
+    assert rows_of(sqlite_dsn, "SELECT id, name FROM people") == [(1, "alice"), (1, "alice")]
+
+
+def test_adds_to_a_table_that_was_made_beforehand(sqlite_dsn):
+    engine = sqlalchemy.create_engine(sqlite_dsn)
+    with engine.begin() as conn:
+        conn.execute(sqlalchemy.text("CREATE TABLE people (id TEXT, name TEXT)"))
+    engine.dispose()
+
+    call_component(write_to_db, data={"people": [{"id": "1", "name": "alice"}]}, table_name="people", user_id=USER)
+
+    assert rows_of(sqlite_dsn, "SELECT id, name FROM people") == [("1", "alice")]
 
 
 def test_sanitises_the_table_name(sqlite_dsn):
