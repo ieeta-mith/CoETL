@@ -19,10 +19,12 @@ from starlette.datastructures import UploadFile
 from api.schemas.workflow import WorkflowAirflow
 from api.services.storage import StorageError, UploadStorage
 from api.services.workflows import StoreError, WorkflowExists, WorkflowNotFound, WorkflowStore
+from api.utils.access import Access, owner_query, resolve
 from api.utils.airflow_api import AirflowAPIError
 from api.utils.auth import CurrentUser, get_current_user
 from api.utils.connections import ConnectionRejected
 from api.utils.connections import prepare as prepare_connections
+from api.utils.definitions import same_structure
 from api.utils.dag_factory import (
     DagValidationError,
     build_dag_id,
@@ -34,6 +36,7 @@ from api.utils.dag_factory import (
 )
 from api.utils.schedule import ScheduleRejected, execution_mode
 from api.utils.uploads import MAX_UPLOAD_BYTES, UploadRejected, validate_filename
+from api.utils.workflow_roles import can, permissions
 
 logger = logging.getLogger(__name__)
 
@@ -73,37 +76,54 @@ def _summary(row: dict) -> dict:
     return {key: row.get(key) for key in ("id", "name", "slug", "status", "created_at", "last_edit", "last_run")}
 
 
-def _detail(row: dict) -> dict:
+def _detail(access: Access) -> dict:
+    row = access.row
     definition = row.get("definition") or {}
-    return {
+    detail = {
         **_summary(row),
         "schedule": definition.get("schedule"),
         "start_date": definition.get("start_date"),
         "tasks": definition.get("tasks", []),
+        # Whose it is and what the caller may do with it, for a page to show only what it can offer.
+        "owner_id": access.owner_id,
+        "role": access.role.value,
+        "permissions": permissions(access.role),
     }
+    if not can(access.role, "logs"):
+        # How the workflow last ran is part of its execution logs, which not every role may see.
+        detail["status"] = None
+        detail["last_run"] = None
+    return detail
 
 
-async def _prepare(request: Request, user: CurrentUser, workflow: dict) -> tuple[dict, list]:
+async def _prepare(
+    request: Request, user: CurrentUser, workflow: dict, owner_id: str | None = None
+) -> tuple[dict, list]:
     """Validate a workflow and take its connection details out, without changing anything.
 
     Nothing is stored or written before this has accepted the workflow, so a workflow that is going
-    to be refused leaves no trace.
+    to be refused leaves no trace. A workflow belongs to its owner, so that is whose namespace it is
+    checked and compiled in; a collaborator may use the owner's connections by name but not create
+    or replace one, since that is changing where the owner's data is sent.
     """
     state = request.app.state
+    owner = owner_id or user.id
     try:
         # Resolving a host name blocks, so this runs off the event loop.
         redacted, connections = await run_in_threadpool(
-            prepare_connections, workflow, user.id, state.database_hosts
+            prepare_connections, workflow, owner, state.database_hosts
         )
-        await run_in_threadpool(render_dag, redacted, user.id)
+        await run_in_threadpool(render_dag, redacted, owner)
     except ConnectionRejected as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     except DagValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    if connections and owner != user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the owner can change a database connection")
     return redacted, connections
 
 
-async def _publish(request: Request, user: CurrentUser, redacted: dict, connections: list) -> str:
+async def _publish(request: Request, owner_id: str, redacted: dict, connections: list) -> str:
     """Store the workflow's connections with Airflow and write its DAG. Returns the DAG's id."""
     state = request.app.state
     for connection in connections:
@@ -118,10 +138,10 @@ async def _publish(request: Request, user: CurrentUser, redacted: dict, connecti
         logger.info("Stored database connection %s", connection.connection_id)
     try:
         return await run_in_threadpool(
-            lambda: generate_dag(redacted, user.id, output_dir=state.settings.dag_output_dir)
+            lambda: generate_dag(redacted, owner_id, output_dir=state.settings.dag_output_dir)
         )
     except OSError as exc:
-        logger.error("Could not write a DAG for user %s: %s", user.id, type(exc).__name__)
+        logger.error("Could not write a DAG for user %s: %s", owner_id, type(exc).__name__)
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not save the workflow") from exc
 
 
@@ -140,7 +160,7 @@ async def _create(request: Request, user: CurrentUser, workflow: dict, store: Wo
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
 
     try:
-        dag_id = await _publish(request, user, redacted, connections)
+        dag_id = await _publish(request, user.id, redacted, connections)
     except Exception:
         # The row was made for a workflow that could not be compiled; leave nothing half-saved.
         try:
@@ -218,28 +238,27 @@ async def upload_workflow(
 async def get_workflow(
     request: Request,
     slug: str = SLUG,
+    owner: str | None = owner_query(),
     current_user: CurrentUser = Depends(get_current_user),
     store: WorkflowStore = Depends(get_store),
 ) -> dict:
-    try:
-        detail = _detail(await store.get(current_user, slug))
-    except WorkflowNotFound as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
-    except StoreError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
-    detail["paused"] = await _is_paused(request, current_user, slug) if detail["schedule"] else None
+    access = await resolve(store, current_user, slug, owner)
+    access.require("view")
+    detail = _detail(access)
+    sees_runs = can(access.role, "logs")
+    detail["paused"] = await _is_paused(request, access.owner_id, slug) if detail["schedule"] and sees_runs else None
     return detail
 
 
-async def _is_paused(request: Request, user: CurrentUser, slug: str) -> bool | None:
+async def _is_paused(request: Request, owner_id: str, slug: str) -> bool | None:
     """Whether the workflow's schedule is paused, or None if Airflow cannot say.
 
     A page that shows a workflow is not stopped by Airflow being slow to answer.
     """
     try:
-        dag = await request.app.state.airflow.get_dag(build_dag_id(slug, user.id))
+        dag = await request.app.state.airflow.get_dag(build_dag_id(slug, owner_id))
     except AirflowAPIError:
-        logger.warning("Could not tell whether workflow %s of user %s is paused", slug, user.id)
+        logger.warning("Could not tell whether workflow %s of user %s is paused", slug, owner_id)
         return None
     return bool(dag.get("is_paused"))
 
@@ -249,25 +268,28 @@ async def update_workflow(
     workflow: WorkflowAirflow,
     request: Request,
     slug: str = SLUG,
+    owner: str | None = owner_query(),
     current_user: CurrentUser = Depends(get_current_user),
     store: WorkflowStore = Depends(get_store),
 ) -> dict:
     """Replace a workflow's tasks and recompile it. A workflow keeps the name it was made with."""
+    access = await resolve(store, current_user, slug, owner)
+    access.require("structure")
     if _slug_of(workflow.dag_id.strip()) != slug:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "A workflow cannot be renamed")
 
     body = workflow.model_dump()
-    redacted, connections = await _prepare(request, current_user, body)
+    redacted, connections = await _prepare(request, current_user, body, access.owner_id)
     try:
-        row = await store.update(current_user, slug, _definition(redacted))
+        row = await store.update(current_user, slug, _definition(redacted), access.owner_id)
     except WorkflowNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
     except StoreError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
 
     # Compiled under the name it was saved with, so the DAG and the row never disagree about it.
-    dag_id = await _publish(request, current_user, {**redacted, "dag_id": row["name"]}, connections)
-    logger.info("Updated workflow %s for user %s", slug, current_user.id)
+    dag_id = await _publish(request, access.owner_id, {**redacted, "dag_id": row["name"]}, connections)
+    logger.info("Updated workflow %s of user %s as %s", slug, access.owner_id, current_user.id)
     return {"status": "success", "message": "Workflow compiled", "dag_id": dag_id, "name": row["name"], "slug": slug}
 
 
@@ -276,6 +298,7 @@ async def execute_workflow(
     workflow: WorkflowAirflow,
     request: Request,
     slug: str = SLUG,
+    owner: str | None = owner_query(),
     current_user: CurrentUser = Depends(get_current_user),
     store: WorkflowStore = Depends(get_store),
 ) -> dict:
@@ -286,6 +309,12 @@ async def execute_workflow(
     definition and a download of it all agree. A workflow with no schedule is run at once; one with
     a schedule is left for Airflow to run, and any schedule it had before is replaced by this one.
     """
+    access = await resolve(store, current_user, slug, owner)
+    # Running with new values saves them: it takes the right to run the workflow and to modify its
+    # parameters, which is not the right to change its structure.
+    access.require("run")
+    access.require("parameters")
+    owner_id = access.owner_id
     if _slug_of(workflow.dag_id.strip()) != slug:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "A workflow cannot be renamed")
     try:
@@ -293,25 +322,29 @@ async def execute_workflow(
     except ScheduleRejected as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 
-    redacted, connections = await _prepare(request, current_user, workflow.model_dump())
+    redacted, connections = await _prepare(request, current_user, workflow.model_dump(), owner_id)
+    if not can(access.role, "structure") and not same_structure(access.row.get("definition") or {}, redacted):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "You can change a workflow's parameters, not its structure"
+        )
     try:
-        row = await store.update(current_user, slug, _definition(redacted))
+        row = await store.update(current_user, slug, _definition(redacted), owner_id)
     except WorkflowNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
     except StoreError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
 
     state = request.app.state
-    dag_id = await _publish(request, current_user, {**redacted, "dag_id": row["name"]}, connections)
+    dag_id = await _publish(request, owner_id, {**redacted, "dag_id": row["name"]}, connections)
 
     # Airflow has to have read the file as it now stands before a run is started from it.
     modified = await run_in_threadpool(
-        dag_file_modified, dag_id, current_user.id, output_dir=state.settings.dag_output_dir
+        dag_file_modified, dag_id, owner_id, output_dir=state.settings.dag_output_dir
     )
     dag = await state.airflow.wait_for_dag_parse(
         dag_id,
         modified,
-        file=dag_file_relative(dag_id, current_user.id, output_dir=state.settings.dag_output_dir),
+        file=dag_file_relative(dag_id, owner_id, output_dir=state.settings.dag_output_dir),
     )
     # Compiling again does not change whether a DAG is paused, so a workflow whose schedule was paused
     # would be given a new one that never runs. Choosing a schedule is asking for it to run.
@@ -319,18 +352,18 @@ async def execute_workflow(
         await state.airflow.set_paused(dag_id, False)
 
     if mode != "now":
-        await _record(store, current_user, slug, "queued")
-        logger.info("Scheduled workflow %s for user %s (%s)", slug, current_user.id, mode)
+        await _record(store, current_user, slug, "queued", owner=owner_id)
+        logger.info("Scheduled workflow %s of user %s as %s (%s)", slug, owner_id, current_user.id, mode)
         message = "Workflow scheduled" if mode == "later" else "Workflow scheduled to repeat"
         return {"status": "success", "message": message, "dag_id": dag_id, "mode": mode, "run": None}
 
     started = datetime.now(timezone.utc)
     run = await state.airflow.trigger_dag_run(dag_id)
     run_id = run["dag_run_id"]
-    await _record(store, current_user, slug, "running", started)
+    await _record(store, current_user, slug, "running", started, owner_id)
     reached = await state.airflow.wait_for_dag_run(dag_id, run_id)
-    await _record(store, current_user, slug, reached)
-    logger.info("Ran workflow %s for user %s: %s", slug, current_user.id, reached)
+    await _record(store, current_user, slug, reached, owner=owner_id)
+    logger.info("Ran workflow %s of user %s as %s: %s", slug, owner_id, current_user.id, reached)
     return {
         "status": "success",
         "message": "Workflow ran" if reached == "success" else "Workflow started",
@@ -341,25 +374,24 @@ async def execute_workflow(
 
 
 async def _set_schedule_paused(
-    request: Request, user: CurrentUser, store: WorkflowStore, slug: str, paused: bool
+    request: Request, user: CurrentUser, store: WorkflowStore, slug: str, owner: str | None, paused: bool
 ) -> dict:
-    try:
-        row = await store.get(user, slug)
-    except WorkflowNotFound as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
-    except StoreError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
-    if not (row.get("definition") or {}).get("schedule"):
+    access = await resolve(store, user, slug, owner)
+    access.require("run")
+    if not (access.row.get("definition") or {}).get("schedule"):
         raise HTTPException(status.HTTP_409_CONFLICT, "This workflow has no schedule")
 
     try:
-        await request.app.state.airflow.set_paused(build_dag_id(slug, user.id), paused)
+        await request.app.state.airflow.set_paused(build_dag_id(slug, access.owner_id), paused)
     except AirflowAPIError as exc:
         if exc.status_code == status.HTTP_404_NOT_FOUND:
             raise HTTPException(status.HTTP_409_CONFLICT, "Airflow has not loaded this workflow yet") from exc
         raise
-    await _record(store, user, slug, "paused" if paused else "queued")
-    logger.info("%s the schedule of workflow %s for user %s", "Paused" if paused else "Resumed", slug, user.id)
+    await _record(store, user, slug, "paused" if paused else "queued", owner=access.owner_id)
+    logger.info(
+        "%s the schedule of workflow %s of user %s as %s",
+        "Paused" if paused else "Resumed", slug, access.owner_id, user.id,
+    )
     return {"status": "success", "paused": paused}
 
 
@@ -367,28 +399,32 @@ async def _set_schedule_paused(
 async def pause_schedule(
     request: Request,
     slug: str = SLUG,
+    owner: str | None = owner_query(),
     current_user: CurrentUser = Depends(get_current_user),
     store: WorkflowStore = Depends(get_store),
 ) -> dict:
     """Stop a workflow's schedule from starting runs. A run started by hand still works."""
-    return await _set_schedule_paused(request, current_user, store, slug, True)
+    return await _set_schedule_paused(request, current_user, store, slug, owner, True)
 
 
 @router.post("/{slug}/schedule/resume")
 async def resume_schedule(
     request: Request,
     slug: str = SLUG,
+    owner: str | None = owner_query(),
     current_user: CurrentUser = Depends(get_current_user),
     store: WorkflowStore = Depends(get_store),
 ) -> dict:
     """Let a paused schedule start runs again. Runs it missed while paused are not made up."""
-    return await _set_schedule_paused(request, current_user, store, slug, False)
+    return await _set_schedule_paused(request, current_user, store, slug, owner, False)
 
 
-async def _record(store: WorkflowStore, user: CurrentUser, slug: str, status_: str, ran_at=None) -> None:
+async def _record(
+    store: WorkflowStore, user: CurrentUser, slug: str, status_: str, ran_at=None, owner: str | None = None
+) -> None:
     """Note the run on the workflow. It is a label, so failing to write it does not fail the run."""
     try:
-        await store.record_run(user, slug, status_, ran_at)
+        await store.record_run(user, slug, status_, ran_at, owner)
     except (WorkflowNotFound, StoreError):
         logger.warning("Could not record the state of workflow %s for user %s", slug, user.id)
 
@@ -434,16 +470,18 @@ async def delete_workflow(
 async def copy_workflow(
     request: Request,
     slug: str = SLUG,
+    owner: str | None = owner_query(),
     current_user: CurrentUser = Depends(get_current_user),
     store: WorkflowStore = Depends(get_store),
 ) -> dict:
-    """Save a copy of a workflow under a new name: "<name> copy", then "<name> copy 2", and so on."""
-    try:
-        row = await store.get(current_user, slug)
-    except WorkflowNotFound as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
-    except StoreError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
+    """Save a copy of a workflow under a new name: "<name> copy", then "<name> copy 2", and so on.
+
+    The copy is the caller's own, whoever the original belongs to: it runs with their connections and
+    their files, not the original owner's.
+    """
+    access = await resolve(store, current_user, slug, owner)
+    access.require("copy")
+    row = access.row
 
     # The stored definition is not trusted because it was stored: it is checked as a submission is.
     try:
@@ -467,16 +505,14 @@ async def copy_workflow(
 @router.get("/{slug}/download")
 async def download_workflow(
     slug: str = SLUG,
+    owner: str | None = owner_query(),
     current_user: CurrentUser = Depends(get_current_user),
     store: WorkflowStore = Depends(get_store),
 ) -> JSONResponse:
     """The workflow as a JSON document that can be uploaded again. Connection details are not in it."""
-    try:
-        row = await store.get(current_user, slug)
-    except WorkflowNotFound as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
-    except StoreError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
+    access = await resolve(store, current_user, slug, owner)
+    access.require("view")
+    row = access.row
 
     return JSONResponse(
         {"dag_id": row["name"], **(row.get("definition") or {})},

@@ -20,6 +20,7 @@ from api.config import Settings
 from api.main import create_app
 from api.services.storage import UploadStorage
 from api.services.workflows import StoreError, WorkflowExists, WorkflowNotFound
+from fake_store import FakeStore
 
 SECRET = "s" * 64
 ALICE_ID = "11111111-1111-1111-1111-111111111111"
@@ -125,77 +126,6 @@ class FakeAirflow:
 
     async def wait_for_dag_run(self, dag_id, dag_run_id, **kwargs):
         return self.run_state
-
-    async def aclose(self):
-        pass
-
-
-class FakeStore:
-    """An in-memory workflow store that, like the database, shows a user only their own rows."""
-
-    def __init__(self):
-        self.rows: list[dict] = []
-        self.next_id = 1
-        self.unavailable = False
-        self.recording_fails = False
-        self.calls: list[tuple] = []
-
-    def _check(self):
-        if self.unavailable:
-            raise StoreError("Could not reach the store")
-
-    def _find(self, user, slug):
-        return next((r for r in self.rows if r["user_id"] == user.id and r["slug"] == slug), None)
-
-    async def list(self, user):
-        self._check()
-        self.calls.append(("list", user.id))
-        rows = [r for r in self.rows if r["user_id"] == user.id]
-        return [{k: v for k, v in r.items() if k not in ("definition", "user_id")} for r in rows]
-
-    async def get(self, user, slug):
-        self._check()
-        row = self._find(user, slug)
-        if row is None:
-            raise WorkflowNotFound(slug)
-        return {k: v for k, v in row.items() if k != "user_id"}
-
-    async def create(self, user, name, slug, definition):
-        self._check()
-        if self._find(user, slug):
-            raise WorkflowExists(slug)
-        row = {
-            "id": self.next_id, "user_id": user.id, "name": name, "slug": slug, "definition": definition,
-            "status": "draft", "created_at": "2026-10-16T10:00:00+00:00", "last_edit": "2026-10-16T10:00:00+00:00", "last_run": None,
-        }
-        self.next_id += 1
-        self.rows.append(row)
-        return dict(row)
-
-    async def update(self, user, slug, definition):
-        self._check()
-        row = self._find(user, slug)
-        if row is None:
-            raise WorkflowNotFound(slug)
-        row["definition"] = definition
-        return dict(row)
-
-    async def record_run(self, user, slug, status, ran_at=None):
-        if self.recording_fails:
-            raise StoreError("Could not record a run")
-        row = self._find(user, slug)
-        if row is None:
-            raise WorkflowNotFound(slug)
-        row["status"] = status
-        if ran_at is not None:
-            row["last_run"] = ran_at.isoformat()
-
-    async def delete(self, user, slug):
-        self._check()
-        row = self._find(user, slug)
-        if row is None:
-            raise WorkflowNotFound(slug)
-        self.rows.remove(row)
 
     async def aclose(self):
         pass
