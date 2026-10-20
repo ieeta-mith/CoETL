@@ -46,6 +46,8 @@ services:
       - ./.gitignore:/workspace/.gitignore:ro
       # The application schema and the script that applies it, checked as files.
       - ./db:/workspace/db:ro
+      # The scripts that provision and check a deployment's environment, run for real.
+      - ./deploy:/workspace/deploy:ro
       # The editor's task registry is checked against the components it compiles to, so the one
       # file that holds it is readable here.
       - ./frontend/src/components/airflow-tasks/Registry.ts:/workspace/frontend/src/components/airflow-tasks/Registry.ts:ro
