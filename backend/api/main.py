@@ -12,8 +12,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from api.config import Settings, get_settings
-from api.routes import auth, runs, sharing, workflows
+from api.routes import auth, organizations, runs, sharing, workflows
 from api.services.gotrue import GoTrueClient
+from api.services.organizations import OrganizationStore
 from api.services.storage import UploadStorage
 from api.services.workflows import WorkflowStore
 from api.utils.airflow_api import AirflowAPIError, build_client
@@ -49,6 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.gotrue = GoTrueClient(settings.auth_api_base, settings.supabase_anon_key)
         app.state.storage = UploadStorage(settings.supabase_url, settings.supabase_anon_key)
         app.state.workflows = WorkflowStore(settings.supabase_url, settings.supabase_anon_key)
+        app.state.organizations = OrganizationStore(settings.supabase_url, settings.supabase_anon_key)
         try:
             yield
         finally:
@@ -56,6 +58,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await app.state.gotrue.aclose()
             await app.state.storage.aclose()
             await app.state.workflows.aclose()
+            await app.state.organizations.aclose()
 
     # The interactive docs are off unless asked for: they publish the shape of every endpoint,
     # and nothing outside development needs them.
@@ -117,6 +120,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(workflows.router)
     app.include_router(runs.router)
     app.include_router(sharing.router)
+    app.include_router(organizations.router)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
