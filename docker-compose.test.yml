@@ -48,6 +48,9 @@ services:
       - ./db:/workspace/db:ro
       # The scripts that provision and check a deployment's environment, run for real.
       - ./deploy:/workspace/deploy:ro
+      # The whole checkout, read-only, for the scan that looks for a committed credential in every
+      # file that is or would be in the repository. It is the one thing here that reads all of it.
+      - ./:/repo:ro
       # The editor's task registry is checked against the components it compiles to, so the one
       # file that holds it is readable here.
       - ./frontend/src/components/airflow-tasks/Registry.ts:/workspace/frontend/src/components/airflow-tasks/Registry.ts:ro
@@ -56,6 +59,7 @@ services:
       # test run leaves nothing behind and never picks up a previous run's config.
       AIRFLOW_HOME: /tmp/airflow
       AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      COETL_REPO: /repo
       # Coverage is opt-in (`--cov`), and its data file cannot live beside the source
       # because /workspace is mounted read-only.
       COVERAGE_FILE: /tmp/.coverage
