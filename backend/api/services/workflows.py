@@ -1,4 +1,4 @@
-"""Saved workflows, read and written as the user who owns them.
+"""Saved workflows, read and written as the signed-in user.
 
 Every call is made with the caller's own token, so the policies on the table decide whose rows a
 call can see or change; the filter on the owner here is a second line, not the first. This service
@@ -27,23 +27,46 @@ TABLE = "workflows"
 DEFAULT_TIMEOUT = 15
 
 # Not the definition: a list of workflows does not need every workflow's every task.
-SUMMARY_COLUMNS = "id,name,slug,status,created_at,last_edit,last_run"
-# The owner, and the sharing the caller is allowed to see: all of it for the owner, their own entry
-# for anyone else. Which of the two it is, is the database's to decide, not ours.
-DETAIL_COLUMNS = SUMMARY_COLUMNS + ",user_id,definition,workflow_collaborators(id,email,role,invited_by_email,created_at)"
-SHARED_COLUMNS = SUMMARY_COLUMNS + ",user_id,workflow_collaborators(id,email,role,invited_by_email)"
+SUMMARY_COLUMNS = "id,name,slug,status,created_at,last_edit,last_run,organization_id"
+# The organization a workflow belongs to, with the caller's own place in it (the database shows a
+# person their own entry and, to those who manage people, everyone's): what the caller may do to an
+# organization's workflow depends on it.
+ORGANIZATION = "organizations(id,name,owner_id,organization_members!organization_id(email,role))"
+# The creator, whose namespace it is in, and the sharing the caller is allowed to see: all of it for
+# whoever manages it, their own entry for anyone else. Which of the two it is, is the database's to
+# decide, not ours.
+DETAIL_COLUMNS = (
+    SUMMARY_COLUMNS
+    + ",user_id,namespace_id,deletion_requested_at,definition,"
+    + "workflow_collaborators(id,email,role,invited_by_email,created_at),"
+    + ORGANIZATION
+)
+SHARED_COLUMNS = (
+    SUMMARY_COLUMNS
+    + ",user_id,namespace_id,deletion_requested_at,workflow_collaborators(id,email,role,invited_by_email),"
+    + ORGANIZATION
+)
 SHARING_TABLE = "workflow_collaborators"
 
 UNIQUE_VIOLATION = "23505"
 CHECK_VIOLATION = "23514"
+INSUFFICIENT_PRIVILEGE = "42501"
 
 
 class WorkflowNotFound(LookupError):
-    """The user has no workflow by that name. Another user's is indistinguishable from none."""
+    """The user has no workflow by that name. One they have no way into is indistinguishable from none."""
 
 
 class WorkflowExists(ValueError):
-    """The user already has a workflow whose name builds the same DAG id."""
+    """The namespace already has a workflow whose name builds the same DAG id."""
+
+
+class NotPermitted(PermissionError):
+    """The database refused the change to someone whose standing does not allow it."""
+
+
+class CollaboratorNotAllowed(ValueError):
+    """The role cannot be given to that address on this workflow, because of who they are to it."""
 
 
 class CollaboratorExists(ValueError):
@@ -105,11 +128,12 @@ class WorkflowStore:
         return StoreError(f"Could not {action}")
 
     async def list(self, user: CurrentUser) -> list[dict[str, Any]]:
+        """The caller's own personal workflows."""
         try:
             response = await (
                 self._table(user)
                 .select(SUMMARY_COLUMNS)
-                .eq("user_id", user.id)
+                .eq("namespace_id", user.id)
                 .order("last_edit", desc=True)
                 .execute()
             )
@@ -118,16 +142,17 @@ class WorkflowStore:
         return list(response.data)
 
     async def get(self, user: CurrentUser, slug: str, owner: str | None = None) -> dict[str, Any]:
-        """A workflow of the caller's own, or of `owner`'s when it has been shared with them.
+        """A workflow of the caller's own, or of the namespace `owner` names: a person's whose workflow
+        has been shared with them, or an organization they have a way into.
 
-        The database shows the caller a workflow that is not theirs only if it is shared with them,
+        The database shows the caller a workflow that is not theirs only if they have a way into it,
         so a name that is not shared is as missing as one that does not exist.
         """
         try:
             response = await (
                 self._table(user)
                 .select(DETAIL_COLUMNS)
-                .eq("user_id", owner or user.id)
+                .eq("namespace_id", owner or user.id)
                 .eq("slug", slug)
                 .execute()
             )
@@ -138,17 +163,24 @@ class WorkflowStore:
         return response.data[0]
 
     async def create(
-        self, user: CurrentUser, name: str, slug: str, definition: dict[str, Any]
+        self,
+        user: CurrentUser,
+        name: str,
+        slug: str,
+        definition: dict[str, Any],
+        organization_id: str | None = None,
     ) -> dict[str, Any]:
+        """Save a workflow as the caller's own, or as an organization's they may make workflows in."""
+        row: dict[str, Any] = {"user_id": user.id, "name": name, "slug": slug, "definition": definition}
+        if organization_id is not None:
+            row["organization_id"] = organization_id
         try:
-            response = await (
-                self._table(user)
-                .insert({"user_id": user.id, "name": name, "slug": slug, "definition": definition})
-                .execute()
-            )
+            response = await self._table(user).insert(row).execute()
         except APIError as exc:
             if exc.code == UNIQUE_VIOLATION:
                 raise WorkflowExists(slug) from exc
+            if exc.code == INSUFFICIENT_PRIVILEGE:
+                raise NotPermitted(slug) from exc
             raise self._failure(user, "save a workflow", exc) from exc
         except httpx.HTTPError as exc:
             raise self._failure(user, "save a workflow", exc) from exc
@@ -161,7 +193,7 @@ class WorkflowStore:
             response = await (
                 self._table(user)
                 .update({"definition": definition})
-                .eq("user_id", owner or user.id)
+                .eq("namespace_id", owner or user.id)
                 .eq("slug", slug)
                 .execute()
             )
@@ -185,36 +217,66 @@ class WorkflowStore:
             values["last_run"] = ran_at.isoformat()
         try:
             response = await (
-                self._table(user).update(values).eq("user_id", owner or user.id).eq("slug", slug).execute()
+                self._table(user).update(values).eq("namespace_id", owner or user.id).eq("slug", slug).execute()
             )
         except (APIError, httpx.HTTPError) as exc:
             raise self._failure(user, "record a run", exc) from exc
         if not response.data:
             raise WorkflowNotFound(slug)
 
-    async def delete(self, user: CurrentUser, slug: str) -> None:
+    async def delete(self, user: CurrentUser, slug: str, owner: str | None = None) -> None:
         try:
             response = await (
-                self._table(user).delete().eq("user_id", user.id).eq("slug", slug).execute()
+                self._table(user).delete().eq("namespace_id", owner or user.id).eq("slug", slug).execute()
             )
         except (APIError, httpx.HTTPError) as exc:
             raise self._failure(user, "delete a workflow", exc) from exc
         if not response.data:
             raise WorkflowNotFound(slug)
 
-    async def list_shared(self, user: CurrentUser) -> list[dict[str, Any]]:
-        """The workflows other people have shared with the caller, each with the caller's own entry."""
+    async def set_deletion_requested(
+        self, user: CurrentUser, slug: str, requested: bool, owner: str | None = None
+    ) -> dict[str, Any]:
+        """Ask for an organization's workflow to be deleted, or take the request back.
+
+        The time is the database's: it is set to now whatever is sent here.
+        """
+        value = datetime.now().astimezone().isoformat() if requested else None
         try:
             response = await (
                 self._table(user)
-                .select(SHARED_COLUMNS)
-                .neq("user_id", user.id)
-                .order("last_edit", desc=True)
+                .update({"deletion_requested_at": value})
+                .eq("namespace_id", owner or user.id)
+                .eq("slug", slug)
                 .execute()
             )
+        except APIError as exc:
+            if exc.code == INSUFFICIENT_PRIVILEGE:
+                raise NotPermitted(slug) from exc
+            raise self._failure(user, "change a deletion request", exc) from exc
+        except httpx.HTTPError as exc:
+            raise self._failure(user, "change a deletion request", exc) from exc
+        if not response.data:
+            raise WorkflowNotFound(slug)
+        return response.data[0]
+
+    async def _others(self, user: CurrentUser, action: str, *, organizations: bool) -> list[dict[str, Any]]:
+        query = self._table(user).select(SHARED_COLUMNS).neq("namespace_id", user.id)
+        # An organization's workflow is named by the organization; everything else is a person's.
+        query = query.filter("organization_id", "not.is" if organizations else "is", "null")
+        try:
+            response = await query.order("last_edit", desc=True).execute()
         except (APIError, httpx.HTTPError) as exc:
-            raise self._failure(user, "list shared workflows", exc) from exc
+            raise self._failure(user, action, exc) from exc
         return list(response.data)
+
+    async def list_shared(self, user: CurrentUser) -> list[dict[str, Any]]:
+        """The workflows other people have shared with the caller, each with the caller's own entry."""
+        return await self._others(user, "list shared workflows", organizations=False)
+
+    async def list_organization(self, user: CurrentUser) -> list[dict[str, Any]]:
+        """The organization workflows the caller has a way into, whichever organization they are in."""
+        return await self._others(user, "list organization workflows", organizations=True)
 
     def _sharing(self, user: CurrentUser):
         client = AsyncPostgrestClient(
@@ -243,6 +305,8 @@ class WorkflowStore:
                 raise CollaboratorExists(email) from exc
             if exc.code == CHECK_VIOLATION and "at most" in (exc.message or ""):
                 raise TooManyCollaborators() from exc
+            if exc.code == CHECK_VIOLATION:
+                raise CollaboratorNotAllowed() from exc
             raise self._failure(user, "share a workflow", exc) from exc
         except httpx.HTTPError as exc:
             raise self._failure(user, "share a workflow", exc) from exc
@@ -259,7 +323,11 @@ class WorkflowStore:
                 .eq("id", entry)
                 .execute()
             )
-        except (APIError, httpx.HTTPError) as exc:
+        except APIError as exc:
+            if exc.code == CHECK_VIOLATION:
+                raise CollaboratorNotAllowed() from exc
+            raise self._failure(user, "change a role", exc) from exc
+        except httpx.HTTPError as exc:
             raise self._failure(user, "change a role", exc) from exc
         if not response.data:
             raise CollaboratorNotFound(entry)

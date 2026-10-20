@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from api.config import Settings, get_settings
-from api.routes import auth, organizations, runs, sharing, workflows
+from api.routes import auth, organization_workflows, organizations, runs, sharing, workflows
 from api.services.gotrue import GoTrueClient
 from api.services.organizations import OrganizationStore
 from api.services.storage import UploadStorage
@@ -121,6 +121,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(runs.router)
     app.include_router(sharing.router)
     app.include_router(organizations.router)
+    app.include_router(organization_workflows.router)
 
     @app.get("/health")
     async def health() -> dict[str, str]:

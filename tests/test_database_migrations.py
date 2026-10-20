@@ -142,10 +142,12 @@ def test_every_storage_policy_names_its_role_and_its_bucket(path):
 
 
 @pytest.mark.parametrize("path", MIGRATIONS, ids=lambda p: p.name)
-def test_a_users_storage_policies_are_tied_to_their_own_folder(path):
+def test_a_users_storage_policies_are_tied_to_their_own_folder_or_an_organizations_they_are_in(path):
     for policy in _policies(sql(path)):
         if re.search(r"TO\s+authenticated", policy, flags=re.IGNORECASE) and "storage.objects" in policy:
-            assert "auth.uid()" in policy, policy[:80]
+            assert "auth.uid()" in policy or (
+                "coetl_access.may_use_organization_uploads((storage.foldername(name))[2])" in policy
+            ), policy[:80]
 
 
 def test_the_worker_role_can_read_and_nothing_more():
@@ -207,15 +209,13 @@ def _all_sql() -> str:
     return "\n".join(sql(path) for path in MIGRATIONS)
 
 
-def test_workflows_are_readable_and_writable_only_by_their_owner():
-    text = _all_sql()
-    policies = [p for p in _policies(text) if re.search(r"ON\s+public\.workflows", p, flags=re.IGNORECASE)]
-    assert {re.search(r"FOR\s+(\w+)", p, flags=re.IGNORECASE).group(1).upper() for p in policies} == {
-        "SELECT", "INSERT", "UPDATE", "DELETE",
-    }
-    for policy in policies:
-        assert re.search(r"TO\s+authenticated", policy, flags=re.IGNORECASE), policy[:80]
-        assert "user_id = (SELECT auth.uid())" in policy, policy[:80]
+def test_workflows_are_reached_only_through_the_standing_the_caller_has_on_them():
+    policies = _by_command("workflows")
+    assert set(policies) == {"SELECT", "INSERT", "UPDATE", "DELETE"}
+    for found in policies.values():
+        for policy in found:
+            assert re.search(r"TO\s+authenticated", policy, flags=re.IGNORECASE), policy[:80]
+            assert "coetl_access.workflow_standing(" in policy or "user_id = (SELECT auth.uid())" in policy, policy[:80]
 
 
 def test_a_user_cannot_choose_the_columns_that_make_a_row_theirs_after_the_fact():
@@ -237,8 +237,10 @@ def test_what_can_be_stored_in_a_workflow_is_bounded_whoever_stores_it():
     assert re.search(r"slug\s+~\s+'\^\[a-z0-9_\]\{1,100\}\$'", text)
 
 
-def test_two_names_that_build_the_same_dag_id_cannot_both_exist_for_one_user():
-    assert re.search(r"UNIQUE\s*\(user_id,\s*slug\)", _all_sql())
+def test_two_names_that_build_the_same_dag_id_cannot_both_exist_in_one_namespace():
+    text = sql(ORGANIZATION_WORKFLOWS)
+    assert re.search(r"DROP\s+CONSTRAINT\s+IF\s+EXISTS\s+workflows_user_id_slug_key", text, flags=re.IGNORECASE)
+    assert re.search(r"UNIQUE\s*\(namespace_id,\s*slug\)", text)
 
 
 def test_a_users_workflows_go_with_the_user():
@@ -280,10 +282,12 @@ def test_a_workflow_is_read_by_its_owner_and_its_collaborators_and_changed_by_th
     assert all(len(found) == 1 for found in policies.values()), "one policy for each command, so each is read as one"
 
     [select] = policies["SELECT"]
-    assert "user_id = (SELECT auth.uid())" in select and re.search(r"coetl_access\.workflow_role\(id\)\s+IS\s+NOT\s+NULL", select)
+    assert re.search(r"coetl_access\.workflow_standing\(id,\s*user_id,\s*organization_id\)\s+IS\s+NOT\s+NULL", select)
     [update] = policies["UPDATE"]
-    assert update.count("coetl_access.workflow_role(id) IN ('editor', 'executor')") == 2, "in both USING and WITH CHECK, and for no other role"
-    assert "'analyst'" not in update and "'viewer'" not in update
+    allowed = "coetl_access.workflow_standing(id, user_id, organization_id) IN ('owner', 'creator', 'editor', 'executor')"
+    assert update.count(allowed) == 2, "in both USING and WITH CHECK, and for no other standing"
+    for left_out in ("'analyst'", "'viewer'", "'manager'"):
+        assert left_out not in update
 
 
 def test_an_executor_can_update_a_workflow_only_through_a_guard_that_keeps_its_structure():
@@ -319,12 +323,22 @@ def test_the_schema_the_policy_helpers_live_in_is_usable_by_signed_in_users_alon
     assert "coetl" not in exposed, "the REST API serves what is in an exposed schema"
 
 
-def test_only_the_owner_can_create_or_delete_a_workflow():
-    policies = _by_command("workflows")
-    for command in ("INSERT", "DELETE"):
-        [policy] = policies[command]
-        assert "user_id = (SELECT auth.uid())" in policy
-        assert "workflow_role" not in policy and "workflow_collaborators" not in policy
+def test_a_workflow_is_made_by_the_person_it_names_in_the_organizations_they_may_make_workflows_in():
+    [insert] = _by_command("workflows")["INSERT"]
+    assert "user_id = (SELECT auth.uid())" in insert, "nobody makes a workflow in someone else's name"
+    assert re.search(r"organization_id\s+IS\s+NULL", insert)
+    assert "coetl_access.organization_role(organization_id) IN ('owner', 'admin', 'manager', 'member')" in insert
+    assert "'viewer'" not in insert and "workflow_collaborators" not in insert
+
+
+def test_only_an_owner_deletes_a_workflow_and_a_creator_only_takes_back_one_left_as_first_saved():
+    [delete] = _by_command("workflows")["DELETE"]
+    standing = "coetl_access.workflow_standing(id, user_id, organization_id)"
+    assert f"{standing} = 'owner'" in delete
+    assert f"{standing} = 'creator'" in delete and "status = 'draft'" in delete
+    assert "last_run IS NULL" in delete and "last_edit = created_at" in delete
+    for left_out in ("'editor'", "'executor'", "'manager'", "'analyst'", "'viewer'"):
+        assert left_out not in delete
 
 
 def test_every_workflow_policy_is_for_signed_in_users_only():
@@ -332,7 +346,7 @@ def test_every_workflow_policy_is_for_signed_in_users_only():
         assert re.search(r"TO\s+authenticated", policy, flags=re.IGNORECASE), policy[:80]
 
 
-def test_sharing_is_managed_by_the_owner_and_an_invitee_can_only_read_and_leave():
+def test_sharing_is_managed_by_whoever_manages_the_roles_and_an_invitee_can_only_read_and_leave():
     policies = _by_command("workflow_collaborators")
     assert set(policies) == {"SELECT", "INSERT", "UPDATE", "DELETE"}
     for found in policies.values():
@@ -340,14 +354,14 @@ def test_sharing_is_managed_by_the_owner_and_an_invitee_can_only_read_and_leave(
             assert re.search(r"TO\s+authenticated", policy, flags=re.IGNORECASE), policy[:80]
 
     [insert] = policies["INSERT"]
-    assert "coetl_access.owns_workflow(workflow_id)" in insert, "sharing is the owner's to do"
-    assert re.search(r"email\s*<>\s*lower\(", insert), "an owner is not their own collaborator"
+    assert "coetl_access.may_share_workflow(workflow_id)" in insert, "sharing is for whoever manages the roles"
+    assert re.search(r"email\s*<>\s*lower\(", insert), "nobody gives themselves a role"
     [update] = policies["UPDATE"]
-    assert update.count("coetl_access.owns_workflow(workflow_id)") == 2 and "auth.jwt()" not in update, "an invitee cannot change a role"
+    assert update.count("coetl_access.may_share_workflow(workflow_id)") == 2 and "auth.jwt()" not in update, "an invitee cannot change a role"
     [select] = policies["SELECT"]
     [delete] = policies["DELETE"]
     for policy in (select, delete):
-        assert "coetl_access.owns_workflow(workflow_id)" in policy
+        assert "coetl_access.may_share_workflow(workflow_id)" in policy
         assert "email = lower((SELECT auth.jwt() ->> 'email'))" in policy, "an invitee sees and removes their own entry only"
 
 
@@ -521,3 +535,117 @@ def test_the_database_holds_the_same_table_of_who_manages_whom_as_the_api():
     [select] = _by_command("organization_members")["SELECT"]
     seeing = set(re.findall(r"'(\w+)'", re.search(r"organization_role\(organization_id\)\s+IN\s*\(([^)]*)\)", select).group(1)))
     assert seeing == {role.value for role in Role if sees_members(role)}
+
+
+# --- organization workflows ------------------------------------------------------------------
+
+ORGANIZATION_WORKFLOWS = MIGRATIONS_DIR / "0008_organization_workflows.sql"
+
+
+def _definition(name: str) -> str:
+    return re.search(
+        rf"FUNCTION\s+coetl_access\.{name}\(.*?\$\$;", sql(ORGANIZATION_WORKFLOWS), flags=re.DOTALL | re.IGNORECASE
+    ).group(0)
+
+
+def test_every_policy_name_fits_in_what_postgres_keeps_of_it():
+    """Postgres cuts a name at 63 bytes, and a later DROP that names it in full then finds nothing."""
+    for name in re.findall(r'(?:CREATE|DROP)\s+POLICY\s+(?:IF\s+EXISTS\s+)?"([^"]+)"', _all_sql(), flags=re.IGNORECASE):
+        assert len(name.encode()) <= 63, name
+
+
+def test_the_namespace_a_workflow_is_in_is_the_organization_or_else_the_person():
+    text = sql(ORGANIZATION_WORKFLOWS)
+    assert re.search(
+        r"namespace_id\s+uuid\s+GENERATED\s+ALWAYS\s+AS\s*\(coalesce\(organization_id,\s*user_id\)\)\s+STORED", text, flags=re.IGNORECASE
+    ), "generated, so nobody can say it is anything else"
+    assert re.search(r"organization_id\s+uuid\s+REFERENCES\s+public\.organizations\s*\(id\)\s+ON\s+DELETE\s+CASCADE", text)
+
+
+def test_who_a_workflow_belongs_to_is_said_once_when_it_is_made_and_never_changed():
+    text = sql(ORGANIZATION_WORKFLOWS)
+    insert = re.search(r"GRANT\s+INSERT\s*\(([^)]*)\)\s+ON\s+public\.workflows", text, flags=re.IGNORECASE)
+    update = re.search(r"GRANT\s+UPDATE\s*\(([^)]*)\)\s+ON\s+public\.workflows", text, flags=re.IGNORECASE)
+    assert [c.strip() for c in insert.group(1).split(",")] == ["organization_id"]
+    assert [c.strip() for c in update.group(1).split(",")] == ["deletion_requested_at"]
+    all_updatable = {
+        c.strip()
+        for grant in re.findall(r"GRANT\s+UPDATE\s*\(([^)]*)\)\s+ON\s+public\.workflows", _all_sql(), flags=re.IGNORECASE)
+        for c in grant.split(",")
+    }
+    assert not all_updatable & {"user_id", "organization_id", "namespace_id", "id", "slug", "created_at"}
+
+
+def test_the_standing_a_policy_asks_about_is_the_one_table_and_leaves_no_one_in_who_has_left():
+    function = _definition("workflow_standing")
+    assert re.search(r"SECURITY\s+DEFINER", function) and "SET search_path = ''" in function
+    # Owner and admins: everything. The creator: not the right to delete. Nothing at all for non-members.
+    assert re.search(r"org_role IS NULL THEN\s+RETURN NULL", function)
+    assert re.search(r"org_role IN \('owner', 'admin'\) THEN\s+RETURN 'owner'", function)
+    assert re.search(r"creator = me AND org_role IN \('manager', 'member'\) THEN\s+RETURN 'creator'", function)
+    # A viewer of the organization is never more than a viewer, and a manager is a manager with no role of their own.
+    assert re.search(r"IF org_role = 'viewer' THEN\s+RETURN 'viewer'", function)
+    assert re.search(r"IF org_role = 'manager' THEN\s+RETURN 'manager'", function)
+    # A personal workflow is its creator's; an organization role means nothing on it.
+    assert re.search(r"IF org IS NULL THEN\s+IF creator = me THEN\s+RETURN 'owner'", function)
+
+
+def test_who_manages_the_roles_of_a_workflow_is_its_owner_its_creator_and_the_organizations_managers():
+    function = _definition("may_share_workflow")
+    assert "workflow_standing(w.id, w.user_id, w.organization_id) IN ('owner', 'creator')" in function
+    assert "organization_role(w.organization_id) = 'manager'" in function
+    assert re.search(r"SECURITY\s+DEFINER", function) and "SET search_path = ''" in function
+
+
+def test_the_helpers_of_the_organization_policies_can_be_called_by_signed_in_users_alone():
+    text = sql(ORGANIZATION_WORKFLOWS)
+    revoke = re.search(r"REVOKE\s+ALL\s+ON\s+FUNCTION(.*?)FROM\s+PUBLIC", text, flags=re.DOTALL | re.IGNORECASE).group(1)
+    grant = re.search(r"GRANT\s+EXECUTE\s+ON\s+FUNCTION(.*?)TO\s+(\w+)\s*;", text, flags=re.DOTALL | re.IGNORECASE)
+    for helper in ("workflow_standing(bigint, uuid, uuid)", "may_share_workflow(bigint)", "may_use_organization_uploads(text)"):
+        assert helper in revoke and helper in grant.group(1), helper
+    assert grant.group(2) == "authenticated"
+    assert not re.search(r"\bTO\s+(anon|public)\b", text, flags=re.IGNORECASE)
+
+
+def test_asking_for_a_workflow_to_be_deleted_is_the_owners_and_the_creators_and_the_time_is_the_databases():
+    text = sql(ORGANIZATION_WORKFLOWS)
+    assert re.search(r"CHECK\s*\(deletion_requested_at IS NULL OR organization_id IS NOT NULL\)", text), "personal workflows are not put up for deletion"
+    guard = _definition("guard_deletion_request")
+    assert "workflow_standing(NEW.id, NEW.user_id, NEW.organization_id) NOT IN ('owner', 'creator')" in guard
+    assert "insufficient_privilege" in guard and "NEW.deletion_requested_at := now()" in guard
+    assert re.search(r"CREATE\s+TRIGGER\s+guard_deletion_request\s+BEFORE\s+UPDATE\s+ON\s+public\.workflows", text, flags=re.IGNORECASE)
+
+
+def test_an_executor_is_held_to_parameters_by_the_standing_and_not_by_who_made_the_row():
+    guard = _definition("guard_executor_changes")
+    assert "workflow_standing(NEW.id, NEW.user_id, NEW.organization_id) = 'executor'" in guard
+    assert "workflow_shape(NEW.definition) IS DISTINCT FROM" in guard and "NEW.name IS DISTINCT FROM OLD.name" in guard
+
+
+def test_a_role_on_an_organizations_workflow_goes_only_to_someone_in_the_organization_and_follows_their_place_in_it():
+    text = sql(ORGANIZATION_WORKFLOWS)
+    check = _definition("check_collaborator")
+    assert "FROM public.organization_members m" in check and "member_role IS NULL" in check
+    assert "member_role = 'viewer' AND NEW.role <> 'viewer'" in check
+    assert re.search(r"CREATE\s+TRIGGER\s+check_collaborator\s+BEFORE\s+INSERT\s+OR\s+UPDATE\s+OF\s+role\s+ON\s+public\.workflow_collaborators", text, flags=re.IGNORECASE)
+
+    follow = _definition("follow_membership")
+    assert re.search(r"SECURITY\s+DEFINER", follow) and "SET search_path = ''" in follow
+    assert "DELETE FROM public.workflow_collaborators" in follow and "SET role = 'viewer'" in follow
+    assert re.search(r"AFTER\s+DELETE\s+OR\s+UPDATE\s+OF\s+role\s+ON\s+public\.organization_members", text, flags=re.IGNORECASE)
+
+
+def test_an_organizations_uploads_are_for_the_people_who_may_make_its_workflows_and_for_no_one_else():
+    helper = _definition("may_use_organization_uploads")
+    assert "coetl_access.organization_role(folder::uuid) IN ('owner', 'admin', 'manager', 'member')" in helper
+    assert "'viewer'" not in helper
+    # The folder is a stranger's text: it is only cast once it is known to be a uuid, and otherwise it is no one's.
+    assert re.search(r"WHEN folder ~\* '\^\[0-9a-f\]\{8\}", helper) and "ELSE false" in helper
+
+    policies = [p for p in _policies(sql(ORGANIZATION_WORKFLOWS)) if "storage.objects" in p]
+    commands = {re.search(r"FOR\s+(\w+)", p, flags=re.IGNORECASE).group(1).upper() for p in policies}
+    assert commands == {"SELECT", "INSERT", "UPDATE", "DELETE"}
+    for policy in policies:
+        assert re.search(r"TO\s+authenticated", policy, flags=re.IGNORECASE)
+        assert "bucket_id = 'user-uploads'" in policy and "(storage.foldername(name))[1] = 'uploads'" in policy
+        assert "coetl_access.may_use_organization_uploads((storage.foldername(name))[2])" in policy
