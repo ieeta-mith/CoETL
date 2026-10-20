@@ -1,7 +1,8 @@
 """Submitting a workflow, and uploading the input files it reads.
 
-Both routes act for the signed-in user and no one else: a workflow is compiled into that user's
-own namespace, and an upload lands under that user's own folder.
+These routes act for the signed-in user: a workflow is compiled into their own namespace, or into the
+organization's when it is one they make for an organization, and an upload lands under their own folder
+or the organization's.
 """
 
 from __future__ import annotations
@@ -18,8 +19,15 @@ from starlette.datastructures import UploadFile
 
 from api.schemas.workflow import WorkflowAirflow
 from api.services.storage import StorageError, UploadStorage
-from api.services.workflows import StoreError, WorkflowExists, WorkflowNotFound, WorkflowStore
-from api.utils.access import Access, owner_query, resolve
+from api.services.workflows import NotPermitted, StoreError, WorkflowExists, WorkflowNotFound, WorkflowStore
+from api.utils.access import (
+    ORGANIZATION_CONNECTIONS,
+    Access,
+    organization_for_new,
+    organization_query,
+    owner_query,
+    resolve,
+)
 from api.utils.airflow_api import AirflowAPIError
 from api.utils.auth import CurrentUser, get_current_user
 from api.utils.connections import ConnectionRejected
@@ -34,9 +42,9 @@ from api.utils.dag_factory import (
     remove_dag,
     render_dag,
 )
+from api.utils.organization_roles import Role as OrganizationRole
 from api.utils.schedule import ScheduleRejected, execution_mode
 from api.utils.uploads import MAX_UPLOAD_BYTES, UploadRejected, validate_filename
-from api.utils.workflow_roles import can, permissions
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +84,14 @@ def _summary(row: dict) -> dict:
     return {key: row.get(key) for key in ("id", "name", "slug", "status", "created_at", "last_edit", "last_run")}
 
 
+def _organization(row: dict) -> dict | None:
+    """The organization a workflow belongs to, as a page shows it, or None for a personal workflow."""
+    organization = row.get("organizations")
+    if not organization:
+        return None
+    return {"id": organization.get("id"), "name": organization.get("name")}
+
+
 def _detail(access: Access) -> dict:
     row = access.row
     definition = row.get("definition") or {}
@@ -84,12 +100,16 @@ def _detail(access: Access) -> dict:
         "schedule": definition.get("schedule"),
         "start_date": definition.get("start_date"),
         "tasks": definition.get("tasks", []),
-        # Whose it is and what the caller may do with it, for a page to show only what it can offer.
+        # Whose namespace it is in, who made it and what the caller may do with it, for a page to show
+        # only what it can offer.
         "owner_id": access.owner_id,
+        "created_by": row.get("user_id"),
+        "organization": _organization(row),
+        "deletion_requested_at": row.get("deletion_requested_at"),
         "role": access.role.value,
-        "permissions": permissions(access.role),
+        "permissions": access.standing.permissions(),
     }
-    if not can(access.role, "logs"):
+    if not access.can("logs"):
         # How the workflow last ran is part of its execution logs, which not every role may see.
         detail["status"] = None
         detail["last_run"] = None
@@ -97,14 +117,14 @@ def _detail(access: Access) -> dict:
 
 
 async def _prepare(
-    request: Request, user: CurrentUser, workflow: dict, owner_id: str | None = None
+    request: Request, user: CurrentUser, workflow: dict, owner_id: str | None = None, refusal: str | None = None
 ) -> tuple[dict, list]:
     """Validate a workflow and take its connection details out, without changing anything.
 
     Nothing is stored or written before this has accepted the workflow, so a workflow that is going
-    to be refused leaves no trace. A workflow belongs to its owner, so that is whose namespace it is
-    checked and compiled in; a collaborator may use the owner's connections by name but not create
-    or replace one, since that is changing where the owner's data is sent.
+    to be refused leaves no trace. A workflow belongs to its namespace, so that is whose connections
+    it is checked and compiled with; someone who may not set them up (`refusal` says why) may use them
+    by name but not create or replace one, since that is changing where the owner's data is sent.
     """
     state = request.app.state
     owner = owner_id or user.id
@@ -118,8 +138,8 @@ async def _prepare(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     except DagValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
-    if connections and owner != user.id:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the owner can change a database connection")
+    if connections and refusal:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, refusal)
     return redacted, connections
 
 
@@ -145,31 +165,54 @@ async def _publish(request: Request, owner_id: str, redacted: dict, connections:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not save the workflow") from exc
 
 
-async def _create(request: Request, user: CurrentUser, workflow: dict, store: WorkflowStore) -> dict:
-    """Save a new workflow and compile it. A name the user already has is refused first."""
+async def _create(
+    request: Request,
+    user: CurrentUser,
+    workflow: dict,
+    store: WorkflowStore,
+    organization_id: str | None = None,
+) -> dict:
+    """Save a new workflow and compile it, as the caller's own or as an organization's.
+
+    A name that is already taken in that namespace is refused first. An organization's workflow is in
+    the organization's namespace, whoever makes it; the connections it sets up are the organization's
+    too, so only its owner and admins may set one up.
+    """
     name = workflow["dag_id"].strip()
     slug = _slug_of(name)
     workflow = {**workflow, "dag_id": name}
-    redacted, connections = await _prepare(request, user, workflow)
+    namespace = user.id
+    refusal = None
+    if organization_id is not None:
+        role = await organization_for_new(request, user, organization_id)
+        namespace = organization_id.lower()
+        if role not in (OrganizationRole.OWNER, OrganizationRole.ADMIN):
+            refusal = ORGANIZATION_CONNECTIONS
+    redacted, connections = await _prepare(request, user, workflow, namespace, refusal)
 
     try:
-        row = await store.create(user, name, slug, _definition(redacted))
+        row = await store.create(user, name, slug, _definition(redacted), organization_id and namespace)
     except WorkflowExists as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, "You already have a workflow with this name") from exc
+        taken = "You already have a workflow with this name"
+        if organization_id is not None:
+            taken = "The organization already has a workflow with this name"
+        raise HTTPException(status.HTTP_409_CONFLICT, taken) from exc
+    except NotPermitted as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to do that in this organization") from exc
     except StoreError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
 
     try:
-        dag_id = await _publish(request, user.id, redacted, connections)
+        dag_id = await _publish(request, namespace, redacted, connections)
     except Exception:
         # The row was made for a workflow that could not be compiled; leave nothing half-saved.
         try:
-            await store.delete(user, slug)
+            await store.delete(user, slug, namespace)
         except (WorkflowNotFound, StoreError):
             logger.error("Could not roll back workflow %s for user %s", slug, user.id)
         raise
 
-    logger.info("Created workflow %s for user %s", slug, user.id)
+    logger.info("Created workflow %s in namespace %s for user %s", slug, namespace, user.id)
     return {"status": "success", "message": "Workflow compiled", "dag_id": dag_id, "name": name, "slug": slug}
 
 
@@ -187,20 +230,22 @@ async def list_workflows(
 async def submit_workflow(
     workflow: WorkflowAirflow,
     request: Request,
+    organization: str | None = organization_query(),
     current_user: CurrentUser = Depends(get_current_user),
     store: WorkflowStore = Depends(get_store),
 ) -> dict:
-    """Save a new workflow and compile it into a DAG in the caller's namespace.
+    """Save a new workflow and compile it into a DAG in the caller's namespace, or the organization's.
 
     Database connections are taken out of the workflow first and stored with Airflow under the
-    caller's own ids, so no host, login or password is written into the DAG or the database.
+    namespace's own ids, so no host, login or password is written into the DAG or the database.
     """
-    return await _create(request, current_user, workflow.model_dump(), store)
+    return await _create(request, current_user, workflow.model_dump(), store, organization)
 
 
 @router.post("/upload")
 async def upload_workflow(
     request: Request,
+    organization: str | None = organization_query(),
     current_user: CurrentUser = Depends(get_current_user),
     store: WorkflowStore = Depends(get_store),
 ) -> dict:
@@ -231,7 +276,7 @@ async def upload_workflow(
             detail = "; ".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors()[:5])
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail) from exc
 
-    return await _create(request, current_user, workflow.model_dump(), store)
+    return await _create(request, current_user, workflow.model_dump(), store, organization)
 
 
 @router.get("/{slug}")
@@ -245,7 +290,7 @@ async def get_workflow(
     access = await resolve(store, current_user, slug, owner)
     access.require("view")
     detail = _detail(access)
-    sees_runs = can(access.role, "logs")
+    sees_runs = access.can("logs")
     detail["paused"] = await _is_paused(request, access.owner_id, slug) if detail["schedule"] and sees_runs else None
     return detail
 
@@ -279,7 +324,7 @@ async def update_workflow(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "A workflow cannot be renamed")
 
     body = workflow.model_dump()
-    redacted, connections = await _prepare(request, current_user, body, access.owner_id)
+    redacted, connections = await _prepare(request, current_user, body, access.owner_id, access.connections_refusal)
     try:
         row = await store.update(current_user, slug, _definition(redacted), access.owner_id)
     except WorkflowNotFound as exc:
@@ -322,8 +367,10 @@ async def execute_workflow(
     except ScheduleRejected as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 
-    redacted, connections = await _prepare(request, current_user, workflow.model_dump(), owner_id)
-    if not can(access.role, "structure") and not same_structure(access.row.get("definition") or {}, redacted):
+    redacted, connections = await _prepare(
+        request, current_user, workflow.model_dump(), owner_id, access.connections_refusal
+    )
+    if not access.can("structure") and not same_structure(access.row.get("definition") or {}, redacted):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, "You can change a workflow's parameters, not its structure"
         )
@@ -433,37 +480,84 @@ async def _record(
 async def delete_workflow(
     request: Request,
     slug: str = SLUG,
+    owner: str | None = owner_query(),
     current_user: CurrentUser = Depends(get_current_user),
     store: WorkflowStore = Depends(get_store),
 ) -> dict[str, str]:
     """Delete a workflow and its DAG.
 
-    The DAG goes first. A workflow that is deleted but whose DAG stays would keep running on its
-    schedule, so if the file cannot be removed the workflow is kept and the call fails.
+    A personal workflow is its owner's to delete; an organization's is its owner's and admins', and
+    the person who made it asks for that instead. The DAG goes first. A workflow that is deleted but
+    whose DAG stays would keep running on its schedule, so if the file cannot be removed the workflow
+    is kept and the call fails.
     """
-    try:
-        await store.get(current_user, slug)
-    except WorkflowNotFound as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
-    except StoreError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
+    access = await resolve(store, current_user, slug, owner)
+    access.require("delete")
 
     try:
         await run_in_threadpool(
-            remove_dag, slug, current_user.id, output_dir=request.app.state.settings.dag_output_dir
+            remove_dag, slug, access.owner_id, output_dir=request.app.state.settings.dag_output_dir
         )
     except OSError as exc:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not remove the workflow's DAG") from exc
 
     try:
-        await store.delete(current_user, slug)
+        await store.delete(current_user, slug, access.owner_id)
     except WorkflowNotFound:
         pass
     except StoreError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
 
-    logger.info("Deleted workflow %s for user %s", slug, current_user.id)
+    logger.info("Deleted workflow %s of namespace %s as %s", slug, access.owner_id, current_user.id)
     return {"status": "success", "message": "Workflow deleted"}
+
+
+async def _set_deletion_requested(
+    store: WorkflowStore, user: CurrentUser, slug: str, owner: str | None, requested: bool
+) -> dict:
+    access = await resolve(store, user, slug, owner)
+    if access.organization is None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Only a workflow of an organization can be put up for deletion"
+        )
+    # Asking is the creator's; taking the request back, or turning it down, is theirs or whoever can delete.
+    if not (access.standing.request_deletion or (not requested and access.can("delete"))):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to do that with this workflow")
+    try:
+        row = await store.set_deletion_requested(user, slug, requested, access.owner_id)
+    except WorkflowNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
+    except NotPermitted as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to do that with this workflow") from exc
+    except StoreError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
+    logger.info(
+        "%s deletion of workflow %s of namespace %s as %s",
+        "Asked for" if requested else "Withdrew the request for", slug, access.owner_id, user.id,
+    )
+    return {"status": "success", "deletion_requested_at": row.get("deletion_requested_at")}
+
+
+@router.post("/{slug}/deletion-request")
+async def request_deletion(
+    slug: str = SLUG,
+    owner: str | None = owner_query(),
+    current_user: CurrentUser = Depends(get_current_user),
+    store: WorkflowStore = Depends(get_store),
+) -> dict:
+    """Ask for an organization's workflow to be deleted. An owner or admin of the organization decides."""
+    return await _set_deletion_requested(store, current_user, slug, owner, True)
+
+
+@router.delete("/{slug}/deletion-request")
+async def withdraw_deletion_request(
+    slug: str = SLUG,
+    owner: str | None = owner_query(),
+    current_user: CurrentUser = Depends(get_current_user),
+    store: WorkflowStore = Depends(get_store),
+) -> dict:
+    """Take a request for deletion back, or turn it down: the workflow is kept."""
+    return await _set_deletion_requested(store, current_user, slug, owner, False)
 
 
 @router.post("/{slug}/copy")
@@ -471,13 +565,14 @@ async def copy_workflow(
     request: Request,
     slug: str = SLUG,
     owner: str | None = owner_query(),
+    organization: str | None = organization_query(),
     current_user: CurrentUser = Depends(get_current_user),
     store: WorkflowStore = Depends(get_store),
 ) -> dict:
     """Save a copy of a workflow under a new name: "<name> copy", then "<name> copy 2", and so on.
 
-    The copy is the caller's own, whoever the original belongs to: it runs with their connections and
-    their files, not the original owner's.
+    The copy is the caller's own unless they name an organization to make it for, whoever the original
+    belongs to: it runs with the connections and files of whose it is, not the original owner's.
     """
     access = await resolve(store, current_user, slug, owner)
     access.require("copy")
@@ -495,7 +590,7 @@ async def copy_workflow(
         suffix = " copy" if attempt == 1 else f" copy {attempt}"
         name = row["name"][: 100 - len(suffix)] + suffix
         try:
-            return await _create(request, current_user, {**original, "dag_id": name}, store)
+            return await _create(request, current_user, {**original, "dag_id": name}, store, organization)
         except HTTPException as exc:
             if exc.status_code != status.HTTP_409_CONFLICT:
                 raise
@@ -523,10 +618,11 @@ async def download_workflow(
 @router.post("/file_input")
 async def upload_input_file(
     request: Request,
+    organization: str | None = organization_query(),
     current_user: CurrentUser = Depends(get_current_user),
     storage: UploadStorage = Depends(get_storage),
 ) -> dict[str, str | int]:
-    """Store a file a workflow's tasks can read.
+    """Store a file a workflow's tasks can read: the caller's own, or an organization's they may make workflows in.
 
     The body is read here, by hand, rather than declared as a `File` parameter: a declared one is
     parsed before the caller is authenticated, which would hand the multipart parser to anyone who
@@ -546,6 +642,8 @@ async def upload_input_file(
         filename, content_type = validate_filename(file.filename)
     except UploadRejected as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    if organization is not None:
+        await organization_for_new(request, current_user, organization)
 
     # The request was already held to the size limit as it arrived; this reads at most one byte
     # more than the limit, so a mistake there cannot turn into an unbounded read here.
@@ -556,7 +654,7 @@ async def upload_input_file(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "File is empty")
 
     try:
-        await storage.upload(current_user, filename, content, content_type)
+        await storage.upload(current_user, filename, content, content_type, organization and organization.lower())
     except StorageError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Could not store the file") from exc
 

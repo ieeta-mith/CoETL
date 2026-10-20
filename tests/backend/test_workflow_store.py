@@ -13,7 +13,14 @@ import logging
 import httpx
 import pytest
 
-from api.services.workflows import StoreError, WorkflowExists, WorkflowNotFound, WorkflowStore
+from api.services.workflows import (
+    CollaboratorNotAllowed,
+    NotPermitted,
+    StoreError,
+    WorkflowExists,
+    WorkflowNotFound,
+    WorkflowStore,
+)
 from api.utils.auth import CurrentUser
 
 ALICE = CurrentUser(id="11111111-1111-1111-1111-111111111111", email="a@example.com", token="alices-token")
@@ -47,7 +54,7 @@ def test_listing_asks_for_the_summary_columns_of_the_callers_rows_only():
 
     request = recorder.requests[0]
     assert request.method == "GET" and request.url.path == "/rest/v1/workflows"
-    assert request.url.params["user_id"] == f"eq.{ALICE.id}"
+    assert request.url.params["namespace_id"] == f"eq.{ALICE.id}"
     assert "definition" not in request.url.params["select"]
     assert request.url.params["order"] == "last_edit.desc"
 
@@ -74,7 +81,7 @@ def test_reading_one_workflow_filters_on_owner_and_slug_and_includes_the_definit
     row = run(store_with(recorder).get(ALICE, "my_workflow"))
 
     request = recorder.requests[0]
-    assert request.url.params["user_id"] == f"eq.{ALICE.id}" and request.url.params["slug"] == "eq.my_workflow"
+    assert request.url.params["namespace_id"] == f"eq.{ALICE.id}" and request.url.params["slug"] == "eq.my_workflow"
     assert "definition" in request.url.params["select"]
     assert row["name"] == "My Workflow"
 
@@ -109,7 +116,7 @@ def test_updating_sends_only_the_definition_for_the_callers_row():
     request = recorder.requests[0]
     assert request.method == "PATCH"
     assert json.loads(request.content) == {"definition": DEFINITION}
-    assert request.url.params["user_id"] == f"eq.{ALICE.id}" and request.url.params["slug"] == "eq.my_workflow"
+    assert request.url.params["namespace_id"] == f"eq.{ALICE.id}" and request.url.params["slug"] == "eq.my_workflow"
 
 
 def test_updating_a_row_that_matched_nothing_is_not_found():
@@ -122,7 +129,7 @@ def test_deleting_filters_on_owner_and_slug_and_nothing_matched_is_not_found():
     run(store_with(recorder).delete(ALICE, "my_workflow"))
     request = recorder.requests[0]
     assert request.method == "DELETE" and request.url.params["slug"] == "eq.my_workflow"
-    assert request.url.params["user_id"] == f"eq.{ALICE.id}"
+    assert request.url.params["namespace_id"] == f"eq.{ALICE.id}"
 
     with pytest.raises(WorkflowNotFound):
         run(store_with(Recorder(httpx.Response(200, json=[]))).delete(ALICE, "nothing"))
@@ -170,7 +177,7 @@ def test_recording_a_run_sets_only_the_status_and_the_time_for_the_owners_row():
 
     request = recorder.requests[0]
     assert request.method == "PATCH" and request.url.path == "/rest/v1/workflows"
-    assert request.url.params["user_id"] == f"eq.{ALICE.id}" and request.url.params["slug"] == "eq.my_workflow"
+    assert request.url.params["namespace_id"] == f"eq.{ALICE.id}" and request.url.params["slug"] == "eq.my_workflow"
     assert json.loads(request.content) == {"status": "running", "last_run": "2026-10-19T12:00:00+00:00"}
     assert request.headers["authorization"] == "Bearer alices-token"
 
@@ -205,7 +212,7 @@ def test_a_shared_workflow_is_asked_for_by_its_owner_and_name():
     recorder = Recorder()
     run(store_with(recorder).get(BOB, "my_workflow", owner=ALICE.id))
     request = recorder.requests[0]
-    assert request.url.params["user_id"] == f"eq.{ALICE.id}" and request.url.params["slug"] == "eq.my_workflow"
+    assert request.url.params["namespace_id"] == f"eq.{ALICE.id}" and request.url.params["slug"] == "eq.my_workflow"
     assert request.headers["authorization"] == "Bearer bobs-token", "as the person asking: the database decides what they see"
 
 
@@ -220,14 +227,14 @@ def test_a_collaborator_changes_the_owners_row_not_their_own():
     recorder = Recorder()
     run(store_with(recorder).update(BOB, "my_workflow", DEFINITION, owner=ALICE.id))
     request = recorder.requests[0]
-    assert request.url.params["user_id"] == f"eq.{ALICE.id}" and request.headers["authorization"] == "Bearer bobs-token"
+    assert request.url.params["namespace_id"] == f"eq.{ALICE.id}" and request.headers["authorization"] == "Bearer bobs-token"
 
 
 def test_the_shared_list_is_everything_that_is_not_the_callers_own():
     recorder = Recorder()
     run(store_with(recorder).list_shared(BOB))
     request = recorder.requests[0]
-    assert request.url.params["user_id"] == f"neq.{BOB.id}"
+    assert request.url.params["namespace_id"] == f"neq.{BOB.id}"
     assert "definition" not in request.url.params["select"]
 
 
@@ -255,10 +262,24 @@ def test_the_limit_on_people_is_its_own_error():
         run(store_with(Recorder(httpx.Response(400, json=body))).add_collaborator(ALICE, 7, "bob@example.com", "editor"))
 
 
-def test_another_check_that_fails_is_a_store_error_that_repeats_nothing(caplog):
-    body = {"code": "23514", "message": "SECRET-DETAIL bob@example.com", "details": None, "hint": None}
+def test_another_refusal_is_a_store_error_that_repeats_nothing(caplog):
+    body = {"code": "22001", "message": "SECRET-DETAIL bob@example.com", "details": None, "hint": None}
     with caplog.at_level(logging.DEBUG), pytest.raises(StoreError) as caught:
         run(store_with(Recorder(httpx.Response(400, json=body))).add_collaborator(ALICE, 7, "bob@example.com", "editor"))
+    assert "SECRET-DETAIL" not in str(caught.value) + caplog.text and "bob@example.com" not in caplog.text
+
+
+@pytest.mark.parametrize("operation", ["add", "change"])
+def test_a_role_the_organization_does_not_allow_is_its_own_error_that_repeats_nothing(operation, caplog):
+    body = {"code": "23514", "message": "SECRET-DETAIL bob@example.com", "details": None, "hint": None}
+    store = store_with(Recorder(httpx.Response(400, json=body)))
+    call = (
+        store.add_collaborator(ALICE, 7, "bob@example.com", "editor")
+        if operation == "add"
+        else store.set_collaborator_role(ALICE, 7, 3, "editor")
+    )
+    with caplog.at_level(logging.DEBUG), pytest.raises(CollaboratorNotAllowed) as caught:
+        run(call)
     assert "SECRET-DETAIL" not in str(caught.value) + caplog.text and "bob@example.com" not in caplog.text
 
 

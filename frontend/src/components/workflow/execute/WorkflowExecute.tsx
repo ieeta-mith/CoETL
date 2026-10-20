@@ -36,6 +36,8 @@ export default function WorkflowExecute({ slug, owner }: { slug: string; owner?:
   // only what their role allows, which the API enforces as well.
   const [role, setRole] = useState<Role>("owner");
   const [permissions, setPermissions] = useState<Permissions | null>(null);
+  // The organization the workflow belongs to, if it does: its input files are the organization's.
+  const [organization, setOrganization] = useState<string | undefined>(undefined);
   const [pausing, setPausing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -62,6 +64,7 @@ export default function WorkflowExecute({ slug, owner }: { slug: string; owner?:
         setPaused(workflow.paused);
         setRole(workflow.role);
         setPermissions(workflow.permissions);
+        setOrganization(workflow.organization?.id);
       })
       .catch((err) => {
         if (!cancelled) setLoadError(err instanceof Error ? err.message : "Could not load the workflow.");
@@ -268,8 +271,10 @@ export default function WorkflowExecute({ slug, owner }: { slug: string; owner?:
                   problems={problems[task.id] ?? {}}
                   disabled={running || !canChange}
                   ownerOnly={!isOwner}
+                  connectionsLocked={!(permissions?.set_connections ?? false)}
+                  connectionsNote={organization ? "Only the organization's owner and admins can change this." : undefined}
                   onChange={(config) => changeTask(task.id, config)}
-                  onUpload={async (file) => (await workflowApi.uploadFile(file)).filename}
+                  onUpload={async (file) => (await workflowApi.uploadFile(file, organization)).filename}
                 />
               </div>
             </div>

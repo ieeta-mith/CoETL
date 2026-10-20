@@ -7,9 +7,11 @@ import { WorkflowComponent } from "@/components/airflow-tasks/types";
 import { Registry } from "@/components/airflow-tasks/Registry";
 import { Sidebar } from "@/components/workflow/Sidebar";
 import { WorkflowCanvas } from "@/components/workflow/WorkflowCanvas";
+import { organizationApi } from "@/api/organizations";
 import { toSubmission, workflowApi } from "@/api/workflows";
 import { hydrateTasks } from "@/lib/hydrate";
-import { workflowHref } from "@/lib/roles";
+import { ownerQuery, workflowHref } from "@/lib/roles";
+import type { OrganizationSummary } from "@/types/organization";
 
 // A workflow's name becomes part of the DAG's id, so it is held to what that can carry.
 const NAME_PATTERN = /^[a-zA-Z0-9\s]*$/;
@@ -26,9 +28,18 @@ const nextTaskId = (content: string, taken: Set<string>) => {
 type Notice = { kind: "success" | "error"; message: string };
 
 // Opened with a slug, the editor loads that workflow and saving replaces it; opened without one it
-// starts empty and the first save creates it. Either way the name is fixed once the workflow exists.
-export default function WorkflowEditor({ slug: initialSlug, owner }: { slug?: string; owner?: string }) {
+// starts empty and the first save creates it. Either way the name is fixed once the workflow exists,
+// and so is whose it is: the person's own, or one of the organizations they may make workflows in.
+export default function WorkflowEditor({ slug: initialSlug, owner: initialOwner }: { slug?: string; owner?: string }) {
   const [slug, setSlug] = useState(initialSlug);
+  // Whose namespace the workflow is in when it is not the caller's own: it is set once an organization's
+  // workflow has been created, so that saving it again finds it.
+  const [owner, setOwner] = useState(initialOwner);
+  // Where a new workflow belongs: "" for the caller's own, or an organization's id.
+  const [organizationId, setOrganizationId] = useState("");
+  // The organizations the caller may make workflows in, and the one an existing workflow belongs to.
+  const [organizations, setOrganizations] = useState<OrganizationSummary[]>([]);
+  const [belongsTo, setBelongsTo] = useState<string | null>(null);
   const [workflowItems, setWorkflowItems] = useState<WorkflowComponent[]>([]);
   const [workflowName, setWorkflowName] = useState("");
   const [nameError, setNameError] = useState("");
@@ -45,13 +56,30 @@ export default function WorkflowEditor({ slug: initialSlug, owner }: { slug?: st
   const editing = slug !== undefined;
 
   useEffect(() => {
+    if (initialSlug) return;
+    let cancelled = false;
+    organizationApi
+      .list()
+      // Belonging to an organization is optional: a person with none, or with none they may make workflows
+      // in, simply makes personal ones.
+      .then((found) => {
+        if (!cancelled) setOrganizations(found.filter((organization) => organization.permissions.create_workflows));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [initialSlug]);
+
+  useEffect(() => {
     if (!initialSlug) return;
     let cancelled = false;
     workflowApi
-      .get(initialSlug, owner)
+      .get(initialSlug, initialOwner)
       .then((workflow) => {
         if (cancelled) return;
         const { items, unavailable: missing } = hydrateTasks(workflow.tasks);
+        setBelongsTo(workflow.organization?.name ?? null);
         setWorkflowName(workflow.name);
         setWorkflowItems(items);
         setUnavailable(missing);
@@ -67,7 +95,7 @@ export default function WorkflowEditor({ slug: initialSlug, owner }: { slug?: st
     return () => {
       cancelled = true;
     };
-  }, [initialSlug, owner]);
+  }, [initialSlug, initialOwner]);
 
   const addComponent = (content: string) => {
     const taskDef = Registry[content];
@@ -101,11 +129,14 @@ export default function WorkflowEditor({ slug: initialSlug, owner }: { slug?: st
     setNotice(null);
     try {
       const submission = toSubmission(workflowName.trim(), workflowItems, when);
-      const saved = slug ? await workflowApi.update(slug, submission, owner) : await workflowApi.create(submission);
+      const saved = slug ? await workflowApi.update(slug, submission, owner) : await workflowApi.create(submission, organizationId || undefined);
       if (!slug) {
         // Now it exists: the address says so, and the next save replaces it instead of creating it.
+        const namespace = organizationId || undefined;
         setSlug(saved.slug);
-        window.history.replaceState(null, "", `/workflow/editor/${saved.slug}`);
+        setOwner(namespace);
+        setBelongsTo(organizations.find((organization) => organization.id === organizationId)?.name ?? null);
+        window.history.replaceState(null, "", `/workflow/editor/${saved.slug}${ownerQuery(namespace)}`);
       }
       setNotice({ kind: "success", message: `${saved.message}: ${saved.dag_id}` });
     } catch (err) {
@@ -129,7 +160,7 @@ export default function WorkflowEditor({ slug: initialSlug, owner }: { slug?: st
         <div role="alert" className="alert alert-warning max-w-lg">
           <span>You can open this workflow but not change its structure.</span>
         </div>
-        <Link href={workflowHref("viewer", initialSlug ?? "", owner)} className="btn">
+        <Link href={workflowHref("viewer", initialSlug ?? "", initialOwner)} className="btn">
           Open it
         </Link>
       </div>
@@ -174,6 +205,32 @@ export default function WorkflowEditor({ slug: initialSlug, owner }: { slug?: st
                 onChange={(e) => changeName(e.target.value)}
               />
               {nameError && <span className="text-sm text-error">{nameError}</span>}
+              {/* Whose it is is said when it is made and cannot be changed after: its files and connections are theirs. */}
+              {editing ? (
+                <span className="badge badge-soft self-start" data-testid="workflow-belongs-to">
+                  {belongsTo ? `Organization: ${belongsTo}` : "Personal workflow"}
+                </span>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <label htmlFor="workflow-belongs-to" className="text-sm text-base-content/70">
+                    Belongs to
+                  </label>
+                  <select
+                    id="workflow-belongs-to"
+                    className="select select-bordered select-sm"
+                    value={organizationId}
+                    onChange={(e) => setOrganizationId(e.target.value)}
+                    disabled={saving}
+                  >
+                    <option value="">Me (personal workflow)</option>
+                    {organizations.map((organization) => (
+                      <option key={organization.id} value={organization.id}>
+                        {organization.name} (organization)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
           </div>
 

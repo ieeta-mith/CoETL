@@ -43,12 +43,14 @@ class UploadStorage:
         await self._http.aclose()
 
     @staticmethod
-    def path_for(user: CurrentUser, filename: str) -> str:
-        return f"uploads/{user.id}/{filename}"
+    def path_for(user: CurrentUser, filename: str, organization_id: str | None = None) -> str:
+        return f"uploads/{organization_id or user.id}/{filename}"
 
-    async def upload(self, user: CurrentUser, filename: str, content: bytes, content_type: str) -> str:
-        """Store `content` under the user's folder, replacing a file of the same name."""
-        path = self.path_for(user, filename)
+    async def upload(
+        self, user: CurrentUser, filename: str, content: bytes, content_type: str, organization_id: str | None = None
+    ) -> str:
+        """Store `content` under the user's folder, or an organization's, replacing a file of the same name."""
+        path = self.path_for(user, filename, organization_id)
         client = AsyncStorageClient(
             self._url,
             {"apikey": self._anon_key, "Authorization": f"Bearer {user.token}"},

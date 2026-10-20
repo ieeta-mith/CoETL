@@ -182,7 +182,9 @@ def test_every_collaborator_can_open_the_workflow_and_is_told_their_role(client,
 
 def test_the_owner_is_told_they_are_the_owner(client, shared):
     body = client.get(BASE, headers=bearer(ALICE)).json()
-    assert body["role"] == "owner" and all(body["permissions"].values())
+    assert body["role"] == "owner"
+    assert all(granted for capability, granted in body["permissions"].items() if capability != "request_deletion")
+    assert body["permissions"]["request_deletion"] is False, "a personal workflow is not put up for deletion"
 
 
 def test_a_workflow_that_is_not_shared_is_missing_whatever_is_asked(client, shared):
@@ -373,7 +375,8 @@ def test_every_collaborator_can_download_the_definition_and_it_holds_no_connecti
 
 def test_no_collaborator_can_delete_the_workflow(client, shared, store_fake, tmp_path):
     for role in TOKENS:
-        assert call(client, "DELETE", f"{BASE}{AS}", TOKENS[role]).status_code in (404, 405)
+        # They can see it, so they are told they may not; naming it without the owner finds nothing.
+        assert call(client, "DELETE", f"{BASE}{AS}", TOKENS[role]).status_code == 403
         assert call(client, "DELETE", BASE, TOKENS[role]).status_code == 404
     assert len(store_fake.rows) == 1 and dag_files(tmp_path)
 

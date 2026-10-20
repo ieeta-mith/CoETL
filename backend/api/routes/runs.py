@@ -20,12 +20,11 @@ import re
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 
 from api.services.workflows import StoreError, WorkflowStore
-from api.utils.access import _UUID, owner_query, resolve, role_of
+from api.utils.access import _UUID, owner_query, resolve, standing_of
 from api.utils.airflow_api import AirflowAPIError, ResponseTooLarge
 from api.utils.auth import CurrentUser, get_current_user
 from api.utils.dag_factory import build_dag_id
 from api.utils.previews import preview
-from api.utils.workflow_roles import can
 
 logger = logging.getLogger(__name__)
 
@@ -153,7 +152,8 @@ async def latest_runs(
     """The most recent run of each named workflow that has one, keyed by the name it was asked for as.
 
     An own workflow's DAG is named from the caller's id, so a name that is not theirs simply has no
-    run. A shared one is looked up only if the database shows the caller that it is shared with them.
+    run. A shared one, or an organization's, is looked up only if the database shows the caller that they
+    have a way into it.
     A workflow whose run cannot be read is left out rather than failing the rest.
     """
     own = list(dict.fromkeys(part for part in slugs.split(",") if part))
@@ -176,9 +176,9 @@ async def latest_runs(
         try:
             # Only the workflows whose execution logs the caller's role may access.
             visible = {
-                (row["user_id"], row["slug"])
-                for row in await store.list_shared(user)
-                if can(role_of(row, user), "logs")
+                (row.get("namespace_id") or row["user_id"], row["slug"])
+                for row in [*await store.list_shared(user), *await store.list_organization(user)]
+                if (held := standing_of(row, user)) is not None and held.can("logs")
             }
         except StoreError:
             visible = set()
