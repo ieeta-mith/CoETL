@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ChevronDown, LogOut } from "lucide-react";
+import { ChevronDown, LogOut, User } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 
 export function Header() {
@@ -17,9 +17,14 @@ export function Header() {
 
       <div className="navbar-center">
         {isAuthenticated && (
-          <Link href="/dashboard" className="btn btn-ghost">
-            Dashboard
-          </Link>
+          <>
+            <Link href="/dashboard" className="btn btn-ghost">
+              Dashboard
+            </Link>
+            <Link href="/organizations" className="btn btn-ghost">
+              Organizations
+            </Link>
+          </>
         )}
       </div>
 
@@ -52,6 +57,12 @@ export function Header() {
               tabIndex={0}
               className="menu menu-sm dropdown-content z-[1] mt-3 w-52 rounded-box bg-base-100 p-2 shadow"
             >
+              <li>
+                <Link href="/profile" className="flex w-full items-center gap-2 text-left">
+                  <User className="h-4 w-4" />
+                  Profile
+                </Link>
+              </li>
               <li>
                 <button type="button" onClick={logout} className="flex w-full items-center gap-2 text-left">
                   <LogOut className="h-4 w-4" />
