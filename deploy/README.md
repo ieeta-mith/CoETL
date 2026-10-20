@@ -126,17 +126,19 @@ neither is restarted by a plain `up -d`, because neither one's own configuration
 ### AIRFLOW__API_AUTH__JWT_SECRET
 
 Signs the tokens Airflow's API server issues and its workers present back. Every Airflow container has
-to agree on it. A task that is running when it changes fails.
+to agree on it.
+
+Do this when no workflow is running. A task that is running when it changes fails, because it holds a
+token signed with the old secret, and it is not retried.
 
 ```sh
 sh deploy/rotate.sh AIRFLOW__API_AUTH__JWT_SECRET
 app up -d
-app up -d --force-recreate coetl-api
 ```
 
-The second command is not optional. The API keeps the token Airflow issued it, and refreshes it when
-Airflow says it has expired; a token signed with a secret Airflow no longer has is answered with a 403,
-not an expiry, so until the API is recreated every workflow action fails with a 502.
+The API needs nothing. It keeps the token Airflow issued it, and when Airflow stops accepting that
+token - because it has expired, or because it was signed with a secret Airflow no longer has - it asks
+for a new one and tries again, so the next call goes through.
 
 ### AIRFLOW__CORE__FERNET_KEY
 
