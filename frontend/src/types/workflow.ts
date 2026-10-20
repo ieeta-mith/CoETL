@@ -40,7 +40,12 @@ export interface Permissions {
   // Download its results: the same data as viewing it, so the same roles.
   download_results: boolean;
   delete: boolean;
+  // Share it: give, change and take away roles on it.
   share: boolean;
+  // Ask for an organization's workflow to be deleted, which an owner or admin of the organization decides.
+  request_deletion: boolean;
+  // Set up the database connections it runs with; an organization's are for its owner and admins.
+  set_connections: boolean;
 }
 
 export interface Collaborator {
@@ -67,8 +72,33 @@ export interface SharedWorkflow {
   permissions: Permissions;
 }
 
-export interface WorkflowDetail extends WorkflowSummary {
+// A workflow that belongs to an organization, as the caller has a way into it.
+export interface OrganizationWorkflow {
+  id: number;
+  name: string;
+  slug: string;
+  // How it last ran: null for a role that may not see the execution logs.
+  status: string | null;
+  last_edit: string;
+  last_run: string | null;
+  // The organization's id: whose namespace it is in, which is how the workflow is named in a request.
   owner_id: string;
+  // The person who made it.
+  created_by: string;
+  organization: { id: string; name: string };
+  // When its creator asked for it to be deleted, if they did.
+  deletion_requested_at: string | null;
+  role: Role;
+  permissions: Permissions;
+}
+
+export interface WorkflowDetail extends WorkflowSummary {
+  // Whose namespace it is in: a person's, or the organization's.
+  owner_id: string;
+  created_by: string;
+  // The organization it belongs to; null for a personal workflow.
+  organization: { id: string; name: string } | null;
+  deletion_requested_at: string | null;
   role: Role;
   permissions: Permissions;
   schedule: string | null;

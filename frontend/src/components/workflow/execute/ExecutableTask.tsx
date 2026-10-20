@@ -16,6 +16,10 @@ interface Props {
   disabled?: boolean;
   // The workflow is someone else's: the files and database connections it uses stay theirs to add or change.
   ownerOnly?: boolean;
+  // The caller may not set up the database connections it uses, whoever's the workflow is; `connectionsNote`
+  // says who may, for an organization's, where it is not the workflow's owner.
+  connectionsLocked?: boolean;
+  connectionsNote?: string;
   onChange: (config: TaskConfig) => void;
   // Stores a file and answers with the name it is stored under.
   onUpload: (file: File) => Promise<string>;
@@ -28,25 +32,31 @@ const showSeparator = (value: string) => (value === "\t" ? "Tab" : value === ","
 // A connection's details are what sends the owner's data somewhere; its name is only a reference to one.
 const CONNECTION_DETAILS = new Set(["conn type", "host", "schema", "login", "password", "port"]);
 
-export function ExecutableTask({ task, earlier, problems, disabled, ownerOnly, onChange, onUpload }: Props) {
+const OWNER_NOTE = "Only the owner can change this.";
+
+export function ExecutableTask({ task, earlier, problems, disabled, ownerOnly, connectionsLocked, connectionsNote, onChange, onUpload }: Props) {
   const set = (name: string, value: string) =>
     onChange(task.config.map((field) => (field.name === name ? { ...field, value } : field)));
 
   return (
     <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-      {task.config.map((field) => (
-        <Field
-          key={field.name}
-          id={`${task.id}-${field.name}`}
-          field={field}
-          earlier={earlier}
-          problem={problems[field.name]}
-          disabled={disabled || (ownerOnly && (field.type === "file" || (task.content === "Create connection" && CONNECTION_DETAILS.has(field.name))))}
-          ownerOnlyNote={ownerOnly && (field.type === "file" || (task.content === "Create connection" && CONNECTION_DETAILS.has(field.name)))}
-          onChange={(value) => set(field.name, value)}
-          onUpload={onUpload}
-        />
-      ))}
+      {task.config.map((field) => {
+        const fileLocked = ownerOnly && field.type === "file";
+        const connectionLocked = connectionsLocked && task.content === "Create connection" && CONNECTION_DETAILS.has(field.name);
+        return (
+          <Field
+            key={field.name}
+            id={`${task.id}-${field.name}`}
+            field={field}
+            earlier={earlier}
+            problem={problems[field.name]}
+            disabled={disabled || fileLocked || connectionLocked}
+            lockedNote={fileLocked ? OWNER_NOTE : connectionLocked ? connectionsNote ?? OWNER_NOTE : undefined}
+            onChange={(value) => set(field.name, value)}
+            onUpload={onUpload}
+          />
+        );
+      })}
     </div>
   );
 }
@@ -57,12 +67,12 @@ interface FieldProps {
   earlier: WorkflowComponent[];
   problem?: string;
   disabled?: boolean;
-  ownerOnlyNote?: boolean;
+  lockedNote?: string;
   onChange: (value: string) => void;
   onUpload: (file: File) => Promise<string>;
 }
 
-function Field({ id, field, earlier, problem, disabled, ownerOnlyNote, onChange, onUpload }: FieldProps) {
+function Field({ id, field, earlier, problem, disabled, lockedNote, onChange, onUpload }: FieldProps) {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
   const picker = useRef<HTMLInputElement>(null);
@@ -171,7 +181,7 @@ function Field({ id, field, earlier, problem, disabled, ownerOnlyNote, onChange,
       </label>
       {control}
       <span id={describedBy} className={`text-xs ${error ? "text-error" : "text-base-content/60"}`}>
-        {error || (ownerOnlyNote ? "Only the owner can change this." : field.placeholder) || "\u00a0"}
+        {error || lockedNote || field.placeholder || "\u00a0"}
       </span>
     </div>
   );

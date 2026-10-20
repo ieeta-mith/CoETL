@@ -4,19 +4,31 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { sharingApi } from "@/api/workflows";
 import { ROLES } from "@/lib/roles";
-import type { Collaborator, GrantableRole, WorkflowSummary } from "@/types/workflow";
+import type { Collaborator, GrantableRole } from "@/types/workflow";
 
 const message = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+// What the dialog needs to know about the workflow it is for.
+export interface ShareTarget {
+  name: string;
+  slug: string;
+  // Whose namespace it is in, when it is not the caller's own: an organization's workflow is always in the
+  // organization's, and the caller manages who has a role on it without being its owner.
+  owner?: string;
+  // The organization it belongs to, if it does: it is only shared with the people in it.
+  organization?: string;
+}
+
 interface Props {
   // The workflow being shared, or null while the dialog is closed.
-  workflow: WorkflowSummary | null;
+  workflow: ShareTarget | null;
   onClose: () => void;
 }
 
 // Who a workflow is shared with, and as what. Sharing is by email address: it is not checked against
-// the accounts that exist, so whoever signs in with that address has the access, now or later.
+// the accounts that exist, so whoever signs in with that address has the access, now or later. A
+// workflow of an organization can only be shared with the people who belong to it.
 export function ShareDialog({ workflow, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [people, setPeople] = useState<Collaborator[]>([]);
@@ -27,18 +39,19 @@ export function ShareDialog({ workflow, onClose }: Props) {
   const [error, setError] = useState("");
 
   const slug = workflow?.slug;
+  const owner = workflow?.owner;
 
   const load = useCallback(async () => {
     if (!slug) return;
     try {
-      setPeople((await sharingApi.collaborators(slug)).collaborators);
+      setPeople((await sharingApi.collaborators(slug, owner)).collaborators);
       setError("");
     } catch (err) {
       setError(message(err, "Could not load who this is shared with."));
     } finally {
       setLoading(false);
     }
-  }, [slug]);
+  }, [slug, owner]);
 
   useEffect(() => {
     const element = dialog.current;
@@ -79,7 +92,7 @@ export function ShareDialog({ workflow, onClose }: Props) {
     }
     if (!slug) return;
     act(async () => {
-      await sharingApi.add(slug, address, role);
+      await sharingApi.add(slug, address, role, owner);
       setEmail("");
     }, "Could not share the workflow.");
   };
@@ -91,7 +104,9 @@ export function ShareDialog({ workflow, onClose }: Props) {
           Share {workflow?.name}
         </h3>
         <p className="mt-1 text-sm text-base-content/70">
-          Share by email address. Whoever signs in with that address gets the access, whether or not they already have an account.
+          {workflow?.organization
+            ? `Give a role on this workflow to someone in ${workflow.organization}, by email address. Their place in the organization decides how far it can go: a viewer of the organization can only be a viewer here.`
+            : "Share by email address. Whoever signs in with that address gets the access, whether or not they already have an account."}
         </p>
 
         <form className="mt-4 flex flex-wrap items-end gap-2" onSubmit={add} noValidate>
@@ -144,7 +159,7 @@ export function ShareDialog({ workflow, onClose }: Props) {
                       aria-label={`Role of ${person.email}`}
                       value={person.role}
                       disabled={busy}
-                      onChange={(e) => slug && act(async () => void (await sharingApi.changeRole(slug, person.id, e.target.value as GrantableRole)), "Could not change the role.")}
+                      onChange={(e) => slug && act(async () => void (await sharingApi.changeRole(slug, person.id, e.target.value as GrantableRole, owner)), "Could not change the role.")}
                     >
                       {ROLES.map((r) => (
                         <option key={r.role} value={r.role}>
@@ -158,7 +173,7 @@ export function ShareDialog({ workflow, onClose }: Props) {
                       aria-label={`Stop sharing with ${person.email}`}
                       title="Stop sharing"
                       disabled={busy}
-                      onClick={() => slug && act(async () => void (await sharingApi.remove(slug, person.id)), "Could not stop sharing.")}
+                      onClick={() => slug && act(async () => void (await sharingApi.remove(slug, person.id, owner)), "Could not stop sharing.")}
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
