@@ -30,8 +30,8 @@ whose CSV task names `cohort.csv` has something to read.
 
 ## What you need
 
-Docker with Compose v2, `curl`, `openssl`, and either Node 16 or newer or Docker (Supabase's key
-generator uses one of them). About 4 GB of free memory. Ports 3000, 8000, 8010, 8025 and 8080 free.
+Docker with Compose v2, `curl`, `openssl`, and either Node 20 or newer or Docker (Supabase's key
+generator uses one of them; on Node 18 it can stall). About 4 GB of free memory. Ports 3000, 8000, 8010, 8025 and 8080 free.
 
 ## How it differs from a deployment
 

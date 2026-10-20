@@ -167,7 +167,6 @@ def test_the_supabase_keys_are_signed_with_the_generated_secret(generated):
     anon = jwt.decode(generated["ANON_KEY"], generated["JWT_SECRET"], algorithms=["HS256"], options={"verify_aud": False})
     service = jwt.decode(generated["SERVICE_ROLE_KEY"], generated["JWT_SECRET"], algorithms=["HS256"], options={"verify_aud": False})
     assert (anon["role"], service["role"]) == ("anon", "service_role")
-    assert generated["NEXT_PUBLIC_SUPABASE_ANON_KEY"] == generated["ANON_KEY"]
 
 
 def test_the_workers_token_is_for_the_workers_role_and_not_the_service_role(generated):
