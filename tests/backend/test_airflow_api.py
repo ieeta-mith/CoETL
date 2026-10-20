@@ -99,12 +99,18 @@ def test_the_token_is_fetched_once_and_reused():
     assert airflow.paths.count("POST /auth/token") == 1
 
 
-def test_a_rejected_token_is_replaced_and_the_call_retried():
-    """An expired token costs one retry rather than a failed request."""
+# What Airflow answers to a token it will not accept: 401 for one that has expired, 403 for one it cannot
+# verify, which is what a token signed with a secret that has since been replaced gets.
+REJECTIONS = [(401, "Token Expired"), (403, "Invalid JWT token")]
+
+
+@pytest.mark.parametrize(("status", "detail"), REJECTIONS)
+def test_a_rejected_token_is_replaced_and_the_call_retried(status, detail):
+    """A token that expired, or whose secret was replaced, costs one retry rather than a failed request."""
     client, airflow = build(
         {
             "GET /api/v2/dags/w": [
-                httpx.Response(401, json={"detail": "expired"}),
+                httpx.Response(status, json={"detail": detail}),
                 httpx.Response(200, json={"dag_id": "w"}),
             ]
         }
@@ -113,11 +119,31 @@ def test_a_rejected_token_is_replaced_and_the_call_retried():
     assert airflow.paths.count("POST /auth/token") == 2
 
 
-def test_a_token_that_is_still_rejected_is_an_error():
-    client, _ = build({"GET /api/v2/dags/w": [httpx.Response(401, json={"detail": "nope"})]})
+def test_the_new_token_is_the_one_the_retry_carries():
+    routes = {
+        "POST /auth/token": [httpx.Response(201, json={"access_token": "old"}), httpx.Response(201, json={"access_token": "new"})],
+        "GET /api/v2/dags/w": [httpx.Response(403, json={}), httpx.Response(200, json={"dag_id": "w"})],
+    }
+    airflow = FakeAirflow(routes)
+    client = AirflowClient(API_BASE, TOKEN_URL, "u", "p", transport=httpx.MockTransport(airflow.handler))
+    call(client, client.get_dag("w"))
+    assert [r.headers.get("authorization") for r in airflow.requests if r.url.path.endswith("/dags/w")] == ["Bearer old", "Bearer new"]
+
+
+@pytest.mark.parametrize(("status", "detail"), REJECTIONS)
+def test_a_token_that_is_still_rejected_is_an_error(status, detail):
+    client, _ = build({"GET /api/v2/dags/w": [httpx.Response(status, json={"detail": detail})]})
     with pytest.raises(AirflowAPIError) as raised:
         call(client, client.get_dag("w"))
     assert raised.value.status_code == 502
+
+
+def test_a_refusal_that_a_new_token_does_not_change_is_tried_once_more_and_no_more():
+    """A 403 that is a real refusal costs one extra login, and is then returned as it was."""
+    client, airflow = build({"GET /api/v2/dags/w": [httpx.Response(403, json={"detail": "no"}), httpx.Response(403, json={"detail": "no"})]})
+    with pytest.raises(AirflowAPIError):
+        call(client, client.get_dag("w"))
+    assert airflow.paths.count("GET /api/v2/dags/w") == 2 and airflow.paths.count("POST /auth/token") == 2
 
 
 def test_bad_service_credentials_are_an_error():
@@ -483,11 +509,12 @@ def test_a_return_value_that_is_refused_is_refused_even_without_a_declared_size(
         call(client, client.get_task_return_value("w", "r", "t", max_bytes=1_000))
 
 
-def test_a_rejected_token_is_replaced_on_a_bounded_read_as_well():
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_rejected_token_is_replaced_on_a_bounded_read_as_well(status):
     routes = {
         "POST /auth/token": [httpx.Response(201, json={"access_token": "t1"}), httpx.Response(201, json={"access_token": "t2"})],
         "GET /api/v2/dags/w/dagRuns/r/taskInstances/t/xcomEntries/return_value": [
-            httpx.Response(401, json={}),
+            httpx.Response(status, json={}),
             httpx.Response(200, json={"value": 1}),
         ],
     }

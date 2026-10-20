@@ -4,7 +4,9 @@ Airflow 3 removed the v1 API and its Basic-auth backend. Access is a bearer toke
 credentials are exchanged once at `POST /auth/token`, which sits alongside the versioned API
 rather than under it, and the returned token is sent on every subsequent call. The token is
 cached for the life of the client and re-fetched when Airflow rejects it, so a token expiring
-mid-session costs one retry rather than an error.
+mid-session costs one retry rather than an error. Airflow rejects a token two ways: an expired one
+with a 401, and one signed with a secret it no longer holds - after that secret has been replaced -
+with a 403. Both are answered by fetching a new token and trying once more.
 
 Failures are raised as `AirflowAPIError`, which carries the status to return to the caller and
 nothing else. Airflow's own response body is logged, never propagated: it describes internal
@@ -137,7 +139,10 @@ class AirflowClient:
                 logger.error("Request to Airflow failed: %s %s: %s", method, path, exc)
                 raise AirflowAPIError("Airflow is unavailable", status_code=503) from exc
 
-            if response.status_code == 401 and attempt == 0:
+            # A 403 is also what Airflow says to a token it cannot verify. For the one account this
+            # client uses, which can do everything, nothing else earns one; a real refusal is
+            # answered by the same 403 on the second try and is returned as it was.
+            if response.status_code in (401, 403) and attempt == 0:
                 logger.info("Airflow token rejected; requesting a new one")
                 token = await self._authorization(refresh=True)
                 continue
