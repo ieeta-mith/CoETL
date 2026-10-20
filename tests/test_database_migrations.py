@@ -305,7 +305,7 @@ def test_no_policy_calls_anything_in_the_schema_the_runner_closes():
     """The runner revokes `coetl` from signed-in users every time it runs, and a policy runs as one."""
     runner = RUNNER.read_text(encoding="utf-8")
     assert re.search(r"REVOKE\s+ALL\s+ON\s+SCHEMA\s+coetl\s+FROM[^;]*authenticated", runner)
-    for table in ("workflows", "workflow_collaborators", "profiles"):
+    for table in ("workflows", "workflow_collaborators", "profiles", "organizations", "organization_members"):
         for policy in _current_policies(table).values():
             assert not re.search(r"\bcoetl\.\w+\(", policy), policy[:80]
 
@@ -376,3 +376,148 @@ def test_the_helpers_the_policies_use_can_be_called_by_signed_in_users_alone():
     assert grant and grant.group(1) == "authenticated"
     # They answer about the caller: the owner of a workflow and the caller's own role, nothing about anyone else.
     assert "auth.uid()" in text.split("coetl_access.owns_workflow")[1] and "auth.jwt()" in text.split("coetl_access.workflow_role")[1]
+
+
+# --- organizations ---------------------------------------------------------------------------
+
+ORGANIZATIONS = MIGRATIONS_DIR / "0007_organizations.sql"
+
+
+def _columns(grant: str, table: str) -> list[str]:
+    found = re.search(rf"GRANT\s+{grant}\s*\(([^)]*)\)\s+ON\s+public\.{table}", sql(ORGANIZATIONS), flags=re.IGNORECASE)
+    assert found, f"no column grant of {grant} on {table}"
+    return [column.strip() for column in found.group(1).split(",")]
+
+
+def _function(name: str) -> str:
+    return re.search(rf"FUNCTION\s+coetl_access\.{name}\(.*?\$\$;", sql(ORGANIZATIONS), flags=re.DOTALL | re.IGNORECASE).group(0)
+
+
+def test_every_organization_policy_is_for_signed_in_users_and_there_is_one_for_each_command():
+    for table in ("organizations", "organization_members"):
+        policies = _by_command(table)
+        assert set(policies) == {"SELECT", "INSERT", "UPDATE", "DELETE"}, table
+        assert all(len(found) == 1 for found in policies.values()), "one policy for each command, so each is read as one"
+        for policy in _current_policies(table).values():
+            assert re.search(r"TO\s+authenticated", policy, flags=re.IGNORECASE), policy[:80]
+
+
+def test_an_organization_is_seen_by_the_people_in_it_made_by_its_owner_and_deleted_by_its_owner_alone():
+    policies = _by_command("organizations")
+    [select] = policies["SELECT"]
+    assert "owner_id = (SELECT auth.uid())" in select and "coetl_access.organization_role(id) IS NOT NULL" in select
+    [insert] = policies["INSERT"]
+    assert "owner_id = (SELECT auth.uid())" in insert, "whoever makes an organization owns it"
+    [delete] = policies["DELETE"]
+    assert "owner_id = (SELECT auth.uid())" in delete and "organization_role" not in delete
+
+
+def test_an_organization_is_changed_by_its_owner_an_admin_and_the_member_it_is_offered_to_and_by_no_one_else():
+    [update] = _by_command("organizations")["UPDATE"]
+    using, check = re.split(r"WITH\s+CHECK", update, flags=re.IGNORECASE)
+    assert "owner_id = (SELECT auth.uid())" in using and "organization_role(id) = 'admin'" in using
+    assert "coetl_access.ownership_offered_to_me(id)" in using
+    # Taking it makes the new row the taker's own; the offer alone gives no other right to write.
+    assert "ownership_offered_to_me" not in check
+    assert "owner_id = (SELECT auth.uid())" in check and "organization_role(id) = 'admin'" in check
+    for role in ("'manager'", "'member'", "'viewer'"):
+        assert role not in update
+
+
+def test_the_columns_a_signed_in_user_can_write_do_not_include_whose_organization_it_says_it_is():
+    """The owner's address, the times and the id are set by the database."""
+    assert _columns("INSERT", "organizations") == ["name", "description", "owner_id"]
+    assert _columns("UPDATE", "organizations") == ["name", "description", "owner_id", "transfer_to_member"]
+    assert _columns("INSERT", "organization_members") == ["organization_id", "email", "role", "invited_by_email"]
+    assert _columns("UPDATE", "organization_members") == ["role"]
+    text = sql(ORGANIZATIONS)
+    assert not re.search(r"GRANT\s+(ALL|UPDATE|INSERT)\s+ON\s+(TABLE\s+)?public\.organi", text, flags=re.IGNORECASE)
+    assert not re.search(r"GRANT[^;]*\bTO\b[^;]*\banon\b", text, flags=re.IGNORECASE)
+
+
+def test_who_is_in_an_organization_is_seen_by_those_who_manage_people_and_each_person_sees_their_own_place():
+    [select] = _by_command("organization_members")["SELECT"]
+    assert "email = lower((SELECT auth.jwt() ->> 'email'))" in select
+    assert "coetl_access.organization_role(organization_id) IN ('owner', 'admin', 'manager')" in select
+    [delete] = _by_command("organization_members")["DELETE"]
+    assert "coetl_access.may_manage_organization_member(organization_id, role)" in delete
+    assert "email = lower((SELECT auth.jwt() ->> 'email'))" in delete, "a person can give up their own place"
+
+
+def test_adding_and_changing_people_asks_the_same_question_of_the_role_they_hold_and_the_role_they_get():
+    [insert] = _by_command("organization_members")["INSERT"]
+    assert "may_manage_organization_member(organization_id, role)" in insert
+    assert re.search(r"email\s*<>\s*lower\(", insert), "no one adds themself"
+    [update] = _by_command("organization_members")["UPDATE"]
+    using, check = re.split(r"WITH\s+CHECK", update, flags=re.IGNORECASE)
+    assert "may_manage_organization_member(organization_id, role)" in using, "the role they hold"
+    assert "may_manage_organization_member(organization_id, role)" in check, "the role they are given"
+
+
+def test_the_owner_is_never_a_row_of_the_membership_so_there_is_always_exactly_one():
+    text = sql(ORGANIZATIONS)
+    assert re.search(r"role\s+text\s+NOT\s+NULL\s+CHECK\s*\(role\s+IN\s*\('admin',\s*'manager',\s*'member',\s*'viewer'\)\)", text)
+    assert re.search(r"UNIQUE\s*\(organization_id,\s*email\)", text)
+    prepare = _function("prepare_organization_member")
+    assert "owner_email" in prepare and "check_violation" in prepare, "the owner's address cannot also be a member's"
+
+
+def test_what_the_database_says_about_who_made_a_change_is_taken_from_the_token_not_the_request():
+    assert "NEW.owner_email := coalesce(lower((SELECT auth.jwt() ->> 'email')), NEW.owner_email)" in _function("prepare_organization")
+    assert "NEW.invited_by_email := coalesce(lower((SELECT auth.jwt() ->> 'email')), NEW.invited_by_email)" in _function("prepare_organization_member")
+
+
+def test_what_can_be_stored_about_an_organization_is_bounded():
+    text = sql(ORGANIZATIONS)
+    assert re.search(r"char_length\(btrim\(name\)\)\s+BETWEEN\s+1\s+AND\s+100", text)
+    assert re.search(r"char_length\(description\)\s*<=\s*500", text)
+    assert re.search(r"email\s*=\s*lower\(email\)", text)
+    assert re.search(r">=\s*200", _function("prepare_organization_member")), "an organization is not a list of people of any length"
+    assert re.search(r"owner_id\s+uuid\s+NOT\s+NULL\s+REFERENCES\s+public\.profiles\s*\(id\)\s+ON\s+DELETE\s+CASCADE", text)
+    assert re.search(r"organization_id\s+uuid\s+NOT\s+NULL\s+REFERENCES\s+public\.organizations\s*\(id\)\s+ON\s+DELETE\s+CASCADE", text)
+
+
+def test_ownership_changes_hands_by_the_new_owner_accepting_it_so_no_address_is_ever_looked_up():
+    text = sql(ORGANIZATIONS)
+    # The offer is a reference to the member, and goes with them.
+    assert re.search(r"transfer_to_member\s+bigint\s+REFERENCES\s+public\.organization_members\s*\(id\)\s+ON\s+DELETE\s+SET\s+NULL", text)
+    guard = _function("guard_organization_changes")
+    assert "ownership_offered_to_me(OLD.id)" in guard and "NEW.owner_id <> (SELECT auth.uid())" in guard
+    assert "NEW.name IS DISTINCT FROM OLD.name" in guard, "taking it changes nothing else"
+    assert "OLD.owner_id <> (SELECT auth.uid())" in guard, "only the owner makes an offer"
+    assert "organization_role(OLD.id) NOT IN ('owner', 'admin')" in guard
+    assert re.search(r"pg_trigger_depth\(\)\s*>\s*1", guard), "the database clears an offer itself when the member is removed"
+    assert "auth.users" not in text and "public.profiles" not in text.split("CREATE TABLE IF NOT EXISTS public.organization_members")[1], "nothing resolves an address to an account"
+    finish = _function("finish_ownership_transfer")
+    assert "'admin'" in finish and "OLD.owner_email" in finish, "the one who gave it up stays on as an admin"
+    assert re.search(r"CREATE\s+TRIGGER\s+finish_ownership_transfer\s+AFTER\s+UPDATE\s+OF\s+owner_id", text, flags=re.IGNORECASE)
+    assert re.search(r"CREATE\s+TRIGGER\s+guard_organization_changes\s+BEFORE\s+UPDATE\s+ON\s+public\.organizations", text, flags=re.IGNORECASE)
+
+
+def test_the_helpers_the_organization_policies_use_can_be_called_by_signed_in_users_alone():
+    text = sql(ORGANIZATIONS)
+    helpers = ("organization_role(uuid)", "may_manage_organization_member(uuid, text)", "ownership_offered_to_me(uuid)")
+    revoke = re.search(r"REVOKE\s+ALL\s+ON\s+FUNCTION(.*?)FROM\s+PUBLIC\s*;", text, flags=re.DOTALL | re.IGNORECASE).group(1)
+    grant = re.search(r"GRANT\s+EXECUTE\s+ON\s+FUNCTION(.*?)TO\s+(\w+)\s*;", text, flags=re.DOTALL | re.IGNORECASE)
+    for helper in helpers:
+        assert f"coetl_access.{helper}" in revoke and f"coetl_access.{helper}" in grant.group(1)
+    assert grant.group(2) == "authenticated"
+    # They answer about the caller.
+    for name in ("organization_role", "ownership_offered_to_me"):
+        assert "auth.uid()" in _function(name) or "auth.jwt()" in _function(name)
+
+
+def test_the_database_holds_the_same_table_of_who_manages_whom_as_the_api():
+    """The SQL can only be read, not imported, so its rows are parsed and compared with the role table."""
+    from api.utils.organization_roles import GRANTABLE, Role, can_manage, sees_members
+
+    manages = _function("may_manage_organization_member")
+    in_sql = {role: set(re.findall(r"'(\w+)'", roles)) for role, roles in re.findall(r"WHEN\s+'(\w+)'\s+THEN\s+member_role\s+IN\s*\(([^)]*)\)", manages)}
+    assert set(in_sql) == {"owner", "admin", "manager"}, "no other role manages anyone"
+    assert re.search(r"ELSE\s+false", manages, flags=re.IGNORECASE)
+    for role in (Role.OWNER, Role.ADMIN, Role.MANAGER):
+        assert in_sql[role.value] == {target.value for target in GRANTABLE if can_manage(role, target)}, role
+
+    [select] = _by_command("organization_members")["SELECT"]
+    seeing = set(re.findall(r"'(\w+)'", re.search(r"organization_role\(organization_id\)\s+IN\s*\(([^)]*)\)", select).group(1)))
+    assert seeing == {role.value for role in Role if sees_members(role)}
