@@ -19,7 +19,7 @@ services:
     build:
       context: ./airflow
       target: test
-    image: coetl-airflow:3.3.1-test
+    image: coetl-airflow:3.3.2-test
     # The Airflow entrypoint prepends `airflow` to any command it does not recognise, which turns
     # `pytest` into `airflow pytest`. Replacing the entrypoint is what avoids that.
     entrypoint: ["python", "-m", "pytest"]

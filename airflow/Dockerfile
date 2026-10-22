@@ -1,6 +1,6 @@
 # CoETL Airflow image.
 #
-# Airflow 3.3.1 on Python 3.12. Airflow 2.x reached end of life on 2026-04-22 and receives no
+# Airflow 3.3.2 on Python 3.12. Airflow 2.x reached end of life on 2026-04-22 and receives no
 # further security patches.
 #
 # Two stages. `runtime` is what the stack runs; `test` adds the test dependencies on top of it.
@@ -9,9 +9,9 @@
 
 # The set of versions Airflow tests together. Declared once here so the two stages cannot drift
 # onto different constraint sets; re-declared inside each stage, as build args require.
-ARG AIRFLOW_CONSTRAINTS=https://raw.githubusercontent.com/apache/airflow/constraints-3.3.1/constraints-3.12.txt
+ARG AIRFLOW_CONSTRAINTS=https://raw.githubusercontent.com/apache/airflow/constraints-3.3.2/constraints-3.12.txt
 
-FROM apache/airflow:3.3.1-python3.12 AS runtime
+FROM apache/airflow:3.3.2-python3.12 AS runtime
 
 ENV AIRFLOW_HOME=/opt/airflow \
     PYTHONDONTWRITEBYTECODE=1 \

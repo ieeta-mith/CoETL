@@ -20,7 +20,7 @@ x-airflow-common: &airflow-common
     # Named explicitly: the Dockerfile's last stage is the test stage, and Compose would build
     # that by default, putting pytest into every running service.
     target: runtime
-  image: coetl-airflow:3.3.1
+  image: coetl-airflow:3.3.2
   environment: &airflow-common-env
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: ${AIRFLOW__DATABASE__SQL_ALCHEMY_CONN:?required}
     AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW__CORE__FERNET_KEY:?required}

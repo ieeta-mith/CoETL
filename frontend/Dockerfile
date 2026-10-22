@@ -7,7 +7,7 @@
 # the running server needs, and `runtime` combines the compiled output with those. The compiler,
 # the linter and their dependency trees never reach the image that gets deployed.
 
-FROM node:24.16.0-alpine3.24 AS base
+FROM node:24.22.1-alpine3.24 AS base
 
 ENV NEXT_TELEMETRY_DISABLED=1
 

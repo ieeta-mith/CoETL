@@ -1,7 +1,7 @@
 # Python dependencies for the CoETL Airflow image.
 #
 # Installed with the Airflow constraints file (see Dockerfile):
-#   --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.3.1/constraints-3.12.txt
+#   --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.3.2/constraints-3.12.txt
 #
 # Packages listed WITHOUT a version are pinned by that constraints file - the set of versions
 # Airflow itself tests together. Because the constraints URL is itself version-pinned, this is
@@ -13,8 +13,8 @@
 # not considered available.
 
 # --- Airflow providers -------------------------------------------------------------------
-# Versions come from the constraints file: postgres 7.0.1, standard 1.17.0. Newer releases
-# exist on PyPI (7.0.2, 1.18.0) but are outside the tested set and fix no advisory.
+# Versions come from the constraints file: postgres 7.0.2, standard 1.19.0. Any newer release
+# on PyPI is outside the tested set.
 apache-airflow-providers-postgres
 apache-airflow-providers-standard
 
@@ -54,7 +54,7 @@ storage3==2.32.0
 # papermill. Nothing currently in the image imports any of it, so it is added alongside the
 # components that need it rather than carried unused.
 #
-# supabase-py, the umbrella package. It cannot be installed alongside Airflow 3.3.1: supabase 2.31.0
-# requires realtime 2.31.0, which caps websockets at <16, while the Airflow constraints pin
+# supabase-py, the umbrella package. It cannot be installed alongside Airflow 3.3.2: supabase 2.33.0
+# requires realtime 2.33.0, which caps websockets at <16, while the Airflow constraints pin
 # websockets==16.1.1, and no supabase release lifts that cap. Nothing here needs it: the only
 # part of Supabase a worker uses is Storage, which `storage3` provides without the rest.

@@ -8,7 +8,7 @@
 # dependencies on top of it. Compose builds the last stage unless a target is named, so the
 # service must ask for `target: runtime` explicitly - otherwise it would ship pytest.
 
-FROM python:3.12.14-slim-trixie AS runtime
+FROM python:3.12.15-slim-trixie AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
