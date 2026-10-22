@@ -169,7 +169,7 @@ cmd_reset() {
         supabase down -v
     fi
     # The database's data directory is owned by another user, so it is removed from inside a container.
-    docker run --rm -v "$PWD/supabase/volumes:/v" postgres:17.6-alpine \
+    docker run --rm -v "$PWD/supabase/volumes:/v" postgres:17.11-alpine \
         sh -c 'rm -rf /v/db/data; find /v/storage /v/snippets -mindepth 1 ! -name .gitkeep -exec rm -rf {} + 2>/dev/null; true'
     say "Deleted. $ENV_FILE is kept, so the next ./dev/local.sh up reuses the same passwords; delete it to get new ones."
 }

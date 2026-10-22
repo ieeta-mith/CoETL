@@ -1,5 +1,5 @@
 # Supabase, self-hosted. Vendored from the upstream self-hosting Compose setup at release
-# self-hosted/v0.8.2 (supabase/supabase, docker/, 2026-09-23) and kept as close to it as the
+# self-hosted/v0.8.3 (supabase/supabase, docker/, 2026-10-16) and kept as close to it as the
 # deployment allows, so that upstream's own changelog and image-version history apply to this
 # file and updates stay a merge rather than a rewrite. See README.md.
 #
@@ -24,7 +24,8 @@
 #   5. Two images are ahead of the release's pins, each for a published advisory:
 #      Postgres 17.11.0.003, because 17.6 predates PostgreSQL 17.8/17.10/17.11 and so carries
 #      CVE-2026-2006 and CVE-2026-14669 (both arbitrary code execution), CVE-2026-6471,
-#      CVE-2026-6476, CVE-2026-6638 and CVE-2026-6479; and Envoy v1.39.2, for CVE-2026-35189.
+#      CVE-2026-6476, CVE-2026-6638 and CVE-2026-6479; and Envoy v1.39.3, for CVE-2026-35189 and
+#      the OAuth2 and api_key_auth filter crashes (GHSA-8vc2-jrm4-835w, GHSA-47vj-9r25-wv5j).
 #      Both are the vendors' own images on the same release line.
 #
 # Everything reachable from outside arrives through the gateway on one port. Studio, Postgres,
@@ -38,7 +39,7 @@ services:
 
   studio:
     container_name: supabase-studio
-    image: supabase/studio:2026.09.07-sha-7996410
+    image: supabase/studio:2026.10.12-sha-3699278
     restart: unless-stopped
     healthcheck:
       test:
@@ -93,7 +94,7 @@ services:
   # See: https://github.com/orgs/supabase/discussions/48048
   api-gw:
     container_name: supabase-envoy
-    image: envoyproxy/envoy:v1.39.2
+    image: envoyproxy/envoy:v1.39.3
     restart: unless-stopped
     networks:
       default:
@@ -132,7 +133,7 @@ services:
 
   auth:
     container_name: supabase-auth
-    image: supabase/gotrue:v2.196.0
+    image: supabase/gotrue:v2.197.0
     restart: unless-stopped
     healthcheck:
       test:
@@ -272,7 +273,7 @@ services:
 
   rest:
     container_name: supabase-rest
-    image: postgrest/postgrest:v14.17
+    image: postgrest/postgrest:v14.18
     restart: unless-stopped
     depends_on:
       db:
@@ -308,7 +309,7 @@ services:
   realtime:
     # This container name looks inconsistent but is correct because realtime constructs tenant id by parsing the subdomain
     container_name: realtime-dev.supabase-realtime
-    image: supabase/realtime:v2.134.10
+    image: supabase/realtime:v2.143.3
     restart: unless-stopped
     depends_on:
       db:
@@ -354,7 +355,7 @@ services:
   # To use S3 backed storage: docker compose -f docker-compose.yml -f docker-compose.s3.yml up
   storage:
     container_name: supabase-storage
-    image: supabase/storage-api:v1.74.0
+    image: supabase/storage-api:v1.81.0
     restart: unless-stopped
     depends_on:
       db:
@@ -440,7 +441,7 @@ services:
 
   meta:
     container_name: supabase-meta
-    image: supabase/postgres-meta:v0.99.0
+    image: supabase/postgres-meta:v0.100.0
     restart: unless-stopped
     depends_on:
       db:
@@ -457,7 +458,7 @@ services:
 
   functions:
     container_name: supabase-edge-functions
-    image: supabase/edge-runtime:v1.76.2
+    image: supabase/edge-runtime:v1.77.4
     restart: unless-stopped
     volumes:
       - ./volumes/functions:/home/deno/functions:z
@@ -491,6 +492,8 @@ services:
     command:
       [
         "start",
+        "--user-worker-request-idle-timeout",
+        "150000",
         "--main-service",
         "/home/deno/functions/main"
       ]
@@ -553,7 +556,7 @@ services:
   # Update the DATABASE_URL if you are using an external Postgres database
   supavisor:
     container_name: supabase-pooler
-    image: supabase/supavisor:2.9.12
+    image: supabase/supavisor:2.9.13
     restart: unless-stopped
     ports:
       - ${SUPABASE_BIND_HOST:-127.0.0.1}:${POSTGRES_PORT:?required}:5432

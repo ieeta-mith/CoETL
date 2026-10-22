@@ -4,8 +4,8 @@ Postgres, Auth, PostgREST, Realtime, Storage, postgres-meta, the edge runtime, S
 Envoy API gateway, as CoETL runs them.
 
 This directory is **vendored from upstream**: the Supabase project publishes its own Compose setup
-for self-hosting, and this is a copy of it at release **`self-hosted/v0.8.2`** (the `docker/`
-directory of `supabase/supabase`, 2026-09-23). Staying close to that copy is deliberate. It means
+for self-hosting, and this is a copy of it at release **`self-hosted/v0.8.3`** (the `docker/`
+directory of `supabase/supabase`, 2026-10-16). Staying close to that copy is deliberate. It means
 upstream's `CHANGELOG.md` and `versions.md` — both vendored here unedited — describe this stack,
 the image versions are the combination Supabase itself tests together, and an update is a merge
 rather than a rewrite.
@@ -15,7 +15,7 @@ alongside the lines that implement them: every secret is required rather than de
 ports bind to the loopback interface and their numbers have no default, the pooler's Postgres
 ports follow that same rule, Studio's OpenAI key is optional, and two images are ahead of the
 release's pins because those pins carry published advisories — Postgres `17.11.0.003` and Envoy
-`v1.39.2`, both the vendors' own images on the same release line. The remaining image versions are
+`v1.39.3`, both the vendors' own images on the same release line. The remaining image versions are
 the release's, unchanged, because they are the combination upstream tests together.
 
 ## Running it

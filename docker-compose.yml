@@ -61,7 +61,7 @@ x-airflow-common: &airflow-common
 services:
   # Metadata database for Airflow. Internal only - no published port.
   airflow-db:
-    image: postgres:17.6-alpine
+    image: postgres:17.11-alpine
     environment:
       POSTGRES_USER: ${AIRFLOW_DB_USER:?required}
       POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD:?required}
