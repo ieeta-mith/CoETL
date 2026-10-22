@@ -11,7 +11,7 @@ services:
   # A PostgreSQL for a workflow to load into: the target of Create connection, Create table and
   # Write to DB. Its host name is on the list of databases workflows may reach (DATABASE_ALLOWED_HOSTS).
   omop-target:
-    image: postgres:17.6-alpine
+    image: postgres:17.11-alpine
     environment:
       POSTGRES_USER: ${OMOP_DB_USER:?required}
       POSTGRES_PASSWORD: ${OMOP_DB_PASSWORD:?required}
