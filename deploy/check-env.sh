@@ -288,6 +288,11 @@ case "$hosts" in
     *'/0'* | *'*'*) fail "DATABASE_ALLOWED_HOSTS allows every address" ;;
 esac
 
+forwarded=$(val FORWARDED_ALLOW_IPS)
+case "$forwarded" in
+    *'*'*) warn "FORWARDED_ALLOW_IPS trusts every connection: correct only if nothing but the reverse proxy can reach this service" ;;
+esac
+
 echo ""
 if [ "$fails" -eq 0 ]; then
     echo "$file: no problems found ($warns warnings)."

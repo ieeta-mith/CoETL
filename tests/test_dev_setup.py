@@ -22,8 +22,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEV = REPO_ROOT / "dev"
 ENV_EXAMPLE = REPO_ROOT / ".env.example"
 
-# Left empty on purpose: an optional Studio feature that sends schema outside, and a path with a default.
-OPTIONAL_EMPTY = {"OPENAI_API_KEY", "DAG_OUTPUT_DIR"}
+# Left empty on purpose: an optional Studio feature that sends schema outside, a path with a
+# default, and the proxy trust list - the dev stack has no reverse proxy, so 127.0.0.1 is right.
+OPTIONAL_EMPTY = {"OPENAI_API_KEY", "DAG_OUTPUT_DIR", "FORWARDED_ALLOW_IPS"}
 
 # What a person would try first if a password were defaulted.
 WELL_KNOWN = {"airflow", "postgres", "password", "admin", "supabase", "changeme", "secret", "demo", "test"}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import httpx
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 
 from api.config import Settings
@@ -98,6 +99,71 @@ def test_the_airflow_client_lives_for_the_life_of_the_process():
         client = app.state.airflow
         assert isinstance(client._client, httpx.AsyncClient)
     assert client._client.is_closed
+
+
+def test_every_response_carries_a_request_id():
+    with TestClient(create_app(settings())) as client:
+        response = client.get("/health")
+    request_id = response.headers["x-request-id"]
+    assert request_id and all(c in "0123456789abcdef" for c in request_id)
+
+
+def test_two_requests_get_two_different_ids():
+    with TestClient(create_app(settings())) as client:
+        first = client.get("/health").headers["x-request-id"]
+        second = client.get("/health").headers["x-request-id"]
+    assert first != second
+
+
+def test_an_unhandled_exception_answers_generically_with_the_requests_id():
+    app = create_app(settings())
+
+    @app.get("/boom-unexpectedly")
+    async def boom_unexpectedly():
+        raise RuntimeError("a bug, with a traceback nobody outside this process should see")
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get("/boom-unexpectedly")
+
+    assert response.status_code == 500
+    body = response.json()
+    assert body["detail"] == "Internal Server Error"
+    assert "traceback" not in response.text.lower()
+    assert "a bug, with a traceback" not in response.text
+    assert body["request_id"] == response.headers["x-request-id"]
+
+
+def test_the_default_trusted_proxy_is_loopback_only():
+    app = create_app(settings())
+
+    @app.get("/whoami")
+    async def whoami(request: Request):
+        return {"scheme": request.scope["scheme"], "client": request.scope["client"][0]}
+
+    with TestClient(app) as client:
+        # TestClient's own connections do not come from 127.0.0.1, so a forwarded header from it
+        # is not honoured: the default is closed, not open to whoever asks.
+        response = client.get(
+            "/whoami",
+            headers={"X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.9"},
+        )
+    assert response.json()["client"] != "203.0.113.9"
+
+
+def test_a_configured_trusted_proxy_is_honoured():
+    """The same request, with the operator having said every connection is the proxy."""
+    app = create_app(settings(forwarded_allow_ips=("*",)))
+
+    @app.get("/whoami")
+    async def whoami(request: Request):
+        return {"scheme": request.scope["scheme"], "client": request.scope["client"][0]}
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/whoami",
+            headers={"X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.9"},
+        )
+    assert response.json() == {"scheme": "https", "client": "203.0.113.9"}
 
 
 def test_a_rejected_field_is_named_but_its_value_is_not_repeated():

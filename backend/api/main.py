@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import logging
 import os
+import uuid
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from api.config import Settings, get_settings
 from api.routes import auth, organization_workflows, organizations, runs, sharing, workflows
@@ -29,6 +32,18 @@ logger = logging.getLogger(__name__)
 CORS_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 CORS_HEADERS = ["Authorization", "Content-Type"]
 
+# One id per request, so a caller who reports an error and a line in this process's own logs can
+# be tied together without a payload ever crossing that boundary. A context variable rather than
+# a parameter: logging calls deep inside a route have no request object to thread it through.
+_request_id: ContextVar[str] = ContextVar("request_id", default="-")
+
+
+class _RequestIDFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = _request_id.get()
+        return True
+
+
 # What any request body may weigh unless its route says otherwise.
 DEFAULT_BODY_LIMIT = 1024 * 1024
 
@@ -40,7 +55,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     populated environment.
     """
     settings = settings or get_settings()
-    logging.basicConfig(level=settings.log_level)
+    handler = logging.StreamHandler()
+    handler.addFilter(_RequestIDFilter())
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [%(request_id)s] %(name)s: %(message)s"))
+    logging.basicConfig(level=settings.log_level, handlers=[handler], force=True)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -73,6 +91,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.database_hosts = DatabaseHostPolicy(settings.database_allowed_hosts)
+
+    # Reads the connecting client's real address and scheme out of X-Forwarded-For/-Proto, but
+    # only from a connection this process believes is the reverse proxy - anyone else's forwarded
+    # headers are ignored, so they cannot spoof a client address or force the scheme logged.
+    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=list(settings.forwarded_allow_ips))
+
+    @app.middleware("http")
+    async def assign_request_id(request: Request, call_next):
+        """Every response leaves with the same id, including one from a bug.
+
+        A handler registered for the bare `Exception` type is not reached through the normal
+        routing: Starlette pulls it out into `ServerErrorMiddleware`, which sits outside every
+        middleware added here, so a response it builds would never reach the header below. Catching
+        here instead means one path builds that response, and it is the one place with the id.
+        """
+        request_id = uuid.uuid4().hex
+        request.state.request_id = request_id
+        token = _request_id.set(request_id)
+        try:
+            try:
+                response = await call_next(request)
+            except Exception:
+                logger.exception("unhandled error (request_id=%s)", request_id)
+                response = JSONResponse(
+                    status_code=500, content={"detail": "Internal Server Error", "request_id": request_id}
+                )
+        finally:
+            _request_id.reset(token)
+        response.headers["X-Request-Id"] = request_id
+        return response
 
     # A body is refused once it passes what its route allows, before the route reads it. Every
     # route takes a small JSON document except the one that takes a file.
