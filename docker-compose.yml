@@ -28,7 +28,9 @@ x-airflow-common: &airflow-common
     AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
     AIRFLOW__CORE__LOAD_EXAMPLES: "False"
     AIRFLOW__CORE__DEFAULT_TASK_RETRIES: "1"
-    # Authentication. SimpleAuthManager is the Airflow 3 default; FAB is not installed.
+    # Authentication. SimpleAuthManager is the Airflow 3 default; FAB is not installed. Kept
+    # rather than an IdP-backed manager (e.g. Keycloak) because there is no IdP available to make
+    # that cheap, and the webserver is never reachable from outside this network anyway.
     # ALL_ADMINS must stay False - True disables authentication entirely.
     AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
     AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: ${AIRFLOW_ADMIN_USERNAME:?required}:admin
