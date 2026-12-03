@@ -33,6 +33,9 @@ services:
       - ./pyproject.toml:/workspace/pyproject.toml:ro
       - ./tests:/workspace/tests:ro
       - ./airflow/dags:/workspace/airflow/dags:ro
+      # Checked as a file: what it requires, how it writes the password file, and that it never
+      # logs a credential.
+      - ./airflow/init.sh:/workspace/airflow/init.sh:ro
       # The DAG compiler is stdlib-only and lives with the API, but what it emits is only really
       # verified by Airflow parsing it, which can only happen in this image.
       - ./backend:/workspace/backend:ro
