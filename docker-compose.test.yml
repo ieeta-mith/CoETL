@@ -1,14 +1,14 @@
 # CoETL - test runners.
 #
 # Separate from the base stack rather than a profile inside it: these services bind-mount the
-# working tree, which the deployed stack never does, and they need neither a database nor a
-# network.
+# working tree, which the deployed stack never does.
 #
-# Two runners, because the code under test runs in two different images and each suite belongs
-# with the dependency set its code actually ships with:
+# Three runners, because the code under test runs in two different images and one suite needs a
+# network peer the other two are kept from ever depending on:
 #
 #   docker compose -f docker-compose.test.yml run --rm tests          # components and DAGs
 #   docker compose -f docker-compose.test.yml run --rm backend-tests  # the API
+#   docker compose -f docker-compose.test.yml run --rm rls-tests      # row-level security, live
 #
 # Arguments are passed straight to pytest:
 #
@@ -25,8 +25,9 @@ services:
     entrypoint: ["python", "-m", "pytest"]
     # The container runs as uid 50000 against a read-only mount of the working tree, so pytest
     # must not try to write .pytest_cache into it. tests/backend belongs to the other runner:
-    # it needs the API's own dependency versions, which this image does not carry.
-    command: ["-p", "no:cacheprovider", "--ignore=tests/backend"]
+    # it needs the API's own dependency versions, which this image does not carry. tests/rls
+    # belongs to rls-tests: it needs a live stack, which this runner's network_mode: none refuses.
+    command: ["-p", "no:cacheprovider", "--ignore=tests/backend", "--ignore=tests/rls"]
     working_dir: /workspace
     volumes:
       - ./pyproject.toml:/workspace/pyproject.toml:ro
@@ -83,3 +84,34 @@ services:
     environment:
       COVERAGE_FILE: /tmp/.coverage
     network_mode: none
+
+  # Row-level security is a policy Postgres itself evaluates: there is nothing here a mock could
+  # stand in for. This is the one runner in this file with a network, on purpose, and it needs the
+  # local dev stack already running (`./dev/local.sh up`) - it joins the Supabase network that
+  # stack creates and reads the anon key and gateway address `dev/make-env.sh` already generated
+  # into `.env.dev`. Never point this at anything but a throwaway local stack: it signs up real
+  # auth.users rows and exercises them adversarially.
+  rls-tests:
+    build:
+      context: ./backend
+      target: test
+    image: coetl-api:0.1.0-test
+    entrypoint: ["python", "-m", "pytest"]
+    command: ["-p", "no:cacheprovider", "tests/rls"]
+    working_dir: /workspace
+    volumes:
+      - ./pyproject.toml:/workspace/pyproject.toml:ro
+      - ./tests:/workspace/tests:ro
+    env_file:
+      - .env.dev
+    environment:
+      COVERAGE_FILE: /tmp/.coverage
+    networks:
+      - supabase
+
+networks:
+  # The network the Supabase stack creates for itself - joined, not recreated, exactly as the base
+  # compose file joins it for the backend and the Airflow services that need it.
+  supabase:
+    name: supabase_default
+    external: true
