@@ -165,3 +165,24 @@ def test_anything_that_is_not_a_host_address_or_network_is_refused(value):
 def test_the_list_is_read_from_the_environment(env):
     env.setenv("DATABASE_ALLOWED_HOSTS", "omop.example.org,10.9.0.0/16")
     assert load_settings().database_allowed_hosts == ("omop.example.org", "10.9.0.0/16")
+
+
+# --- who may set X-Forwarded-* -----------------------------------------------------------------
+
+from api.config import parse_forwarded_allow_ips  # noqa: E402
+
+
+def test_loopback_is_trusted_until_the_operator_says_otherwise(env):
+    env.delenv("FORWARDED_ALLOW_IPS", raising=False)
+    assert load_settings().forwarded_allow_ips == ("127.0.0.1",)
+
+
+def test_addresses_networks_and_the_wildcard_are_parsed(env):
+    env.setenv("FORWARDED_ALLOW_IPS", "10.0.0.5, 10.1.0.0/16 ,*,10.0.0.5")
+    assert load_settings().forwarded_allow_ips == ("10.0.0.5", "10.1.0.0/16", "*")
+
+
+@pytest.mark.parametrize("value", ["example.org", "db host", "10.0.0.5/abc", "**", "1.2.3.4.5"])
+def test_anything_that_is_not_an_ip_a_network_or_the_wildcard_is_refused(value):
+    with pytest.raises(ConfigError):
+        parse_forwarded_allow_ips(value)

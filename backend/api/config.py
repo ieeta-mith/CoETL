@@ -105,6 +105,33 @@ def parse_database_hosts(raw: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(entries))
 
 
+def parse_forwarded_allow_ips(raw: str) -> tuple[str, ...]:
+    """Parse the proxy addresses this process trusts to set `X-Forwarded-*` headers.
+
+    Each entry is an IP address, a network in CIDR form, or the literal `*` (trust every
+    connection - only sensible when nothing but that proxy can reach this process at all).
+    Trusting an address that is not really the proxy lets whoever holds it claim any client
+    address or scheme it likes.
+    """
+    entries = []
+    for entry in raw.split(","):
+        item = entry.strip()
+        if not item:
+            continue
+        if item == "*":
+            entries.append(item)
+            continue
+        try:
+            if "/" in item:
+                ipaddress.ip_network(item, strict=False)
+            else:
+                ipaddress.ip_address(item)
+        except ValueError:
+            raise ConfigError(f"FORWARDED_ALLOW_IPS entry {item!r} is not an IP address, a network, or '*'")
+        entries.append(item)
+    return tuple(dict.fromkeys(entries))
+
+
 def parse_url(name: str, raw: str) -> str:
     """Require an absolute http(s) URL, and return it without a trailing slash."""
     parsed = urlparse(raw)
@@ -135,6 +162,10 @@ class Settings:
     # The databases a workflow may connect to. Empty means none: a workflow that names a host is
     # refused until the operator has said that host is one it may reach.
     database_allowed_hosts: tuple[str, ...] = ()
+    # Who may set X-Forwarded-* and have this process believe it. Loopback by default: the
+    # reverse proxy in front of this service reaches it on the same host, the way the web
+    # application and the Supabase gateway are also only reached through one.
+    forwarded_allow_ips: tuple[str, ...] = ("127.0.0.1",)
 
     @property
     def auth_api_base(self) -> str:
@@ -176,6 +207,7 @@ def load_settings() -> Settings:
         cors_allowed_origins=parse_origins(os.getenv("CORS_ALLOWED_ORIGINS", "")),
         log_level=_optional("LOG_LEVEL", "INFO").upper(),
         database_allowed_hosts=parse_database_hosts(os.getenv("DATABASE_ALLOWED_HOSTS", "")),
+        forwarded_allow_ips=parse_forwarded_allow_ips(_optional("FORWARDED_ALLOW_IPS", "127.0.0.1")),
     )
 
 
