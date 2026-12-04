@@ -60,6 +60,8 @@ jobs:
       matrix:
         image: ${{ fromJson(needs.discover-supabase-images.outputs.images) }}
     steps:
+      - id: name
+        run: echo "safe=$(echo '${{ matrix.image }}' | tr '/:' '--')" >> "$GITHUB_OUTPUT"
       # Pinned by commit, not tag: aquasecurity/trivy-action tags were force-pushed in a 2026-03
       # supply-chain compromise. This SHA is v0.36.0.
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
@@ -69,7 +71,14 @@ jobs:
           exit-code: "0"
           format: "table"
           output: trivy-report.txt
-      - run: cat trivy-report.txt >> "$GITHUB_STEP_SUMMARY"
+      # The job summary has a 1 MiB cap per upload, which one of these reports has already
+      # exceeded (supabase/studio) and silently dropped as a result; the artifact has no such
+      # limit, so it is the one place every report is guaranteed to actually land.
+      - run: head -c 900000 trivy-report.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: trivy-${{ steps.name.outputs.safe }}
+          path: trivy-report.txt
 
   trivy-airflow:
     runs-on: ubuntu-latest
@@ -86,4 +95,8 @@ jobs:
           exit-code: "0"
           format: "table"
           output: trivy-report.txt
-      - run: cat trivy-report.txt >> "$GITHUB_STEP_SUMMARY"
+      - run: head -c 900000 trivy-report.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: trivy-coetl-airflow
+          path: trivy-report.txt
