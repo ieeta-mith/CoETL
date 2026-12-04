@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from fastapi.concurrency import run_in_threadpool
@@ -19,7 +19,13 @@ from starlette.datastructures import UploadFile
 
 from api.schemas.workflow import WorkflowAirflow
 from api.services.storage import StorageError, UploadStorage
-from api.services.workflows import NotPermitted, StoreError, WorkflowExists, WorkflowNotFound, WorkflowStore
+from api.services.workflows import (
+    NotPermitted,
+    StoreError,
+    WorkflowExists,
+    WorkflowNotFound,
+    WorkflowStore,
+)
 from api.utils.access import (
     ORGANIZATION_CONNECTIONS,
     Access,
@@ -32,7 +38,6 @@ from api.utils.airflow_api import AirflowAPIError
 from api.utils.auth import CurrentUser, get_current_user
 from api.utils.connections import ConnectionRejected
 from api.utils.connections import prepare as prepare_connections
-from api.utils.definitions import same_structure
 from api.utils.dag_factory import (
     DagValidationError,
     build_dag_id,
@@ -42,6 +47,7 @@ from api.utils.dag_factory import (
     remove_dag,
     render_dag,
 )
+from api.utils.definitions import same_structure
 from api.utils.organization_roles import Role as OrganizationRole
 from api.utils.schedule import ScheduleRejected, execution_mode
 from api.utils.uploads import MAX_UPLOAD_BYTES, UploadRejected, validate_filename
@@ -191,14 +197,16 @@ async def _create(
     redacted, connections = await _prepare(request, user, workflow, namespace, refusal)
 
     try:
-        row = await store.create(user, name, slug, _definition(redacted), organization_id and namespace)
+        await store.create(user, name, slug, _definition(redacted), organization_id and namespace)
     except WorkflowExists as exc:
         taken = "You already have a workflow with this name"
         if organization_id is not None:
             taken = "The organization already has a workflow with this name"
         raise HTTPException(status.HTTP_409_CONFLICT, taken) from exc
     except NotPermitted as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to do that in this organization") from exc
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "You do not have permission to do that in this organization"
+        ) from exc
     except StoreError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
 
@@ -404,7 +412,7 @@ async def execute_workflow(
         message = "Workflow scheduled" if mode == "later" else "Workflow scheduled to repeat"
         return {"status": "success", "message": message, "dag_id": dag_id, "mode": mode, "run": None}
 
-    started = datetime.now(timezone.utc)
+    started = datetime.now(UTC)
     run = await state.airflow.trigger_dag_run(dag_id)
     run_id = run["dag_run_id"]
     await _record(store, current_user, slug, "running", started, owner_id)
@@ -528,7 +536,9 @@ async def _set_deletion_requested(
     except WorkflowNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found") from exc
     except NotPermitted as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to do that with this workflow") from exc
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "You do not have permission to do that with this workflow"
+        ) from exc
     except StoreError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The workflow store is unavailable") from exc
     logger.info(

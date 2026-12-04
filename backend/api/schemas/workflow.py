@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -24,7 +23,7 @@ class ConfigField(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     value: str | int | float | bool | None = None
     type: str = Field(default="string", max_length=30)
-    options: Optional[list[str]] = Field(default=None, max_length=100)
+    options: list[str] | None = Field(default=None, max_length=100)
 
     @field_validator("value")
     @classmethod
@@ -38,12 +37,12 @@ class Task(BaseModel):
     id: str = Field(min_length=1, max_length=100)
     content: str = Field(min_length=1, max_length=100)
     type: str = Field(min_length=1, max_length=100)
-    subtype: Optional[str] = Field(default=None, max_length=100)
+    subtype: str | None = Field(default=None, max_length=100)
     config: list[ConfigField] = Field(default_factory=list, max_length=MAX_FIELDS)
     dependencies: list[str] = Field(default_factory=list, max_length=MAX_TASKS)
 
     @model_validator(mode="after")
-    def must_be_a_component_the_editor_offers(self) -> "Task":
+    def must_be_a_component_the_editor_offers(self) -> Task:
         if not is_known(self.type, self.subtype, self.content):
             raise ValueError("Unknown component")
         return self
@@ -51,8 +50,8 @@ class Task(BaseModel):
 
 class WorkflowAirflow(BaseModel):
     dag_id: str = Field(min_length=1, max_length=100)
-    schedule: Optional[str] = Field(default=None, max_length=100)
-    start_date: Optional[str] = Field(default=None, max_length=40)
+    schedule: str | None = Field(default=None, max_length=100)
+    start_date: str | None = Field(default=None, max_length=40)
     tasks: list[Task] = Field(min_length=1, max_length=MAX_TASKS)
 
     @field_validator("schedule")

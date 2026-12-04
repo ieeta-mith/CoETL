@@ -58,7 +58,7 @@ class OrganizationUpdate(BaseModel):
         return (_strip(value) or None) if value is not None else None
 
     @model_validator(mode="after")
-    def require_a_change(self) -> "OrganizationUpdate":
+    def require_a_change(self) -> OrganizationUpdate:
         # A description sent as null is a change (it clears it); one left out is not.
         if self.name is None and "description" not in self.model_fields_set:
             raise ValueError("Nothing to update")

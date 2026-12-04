@@ -71,7 +71,7 @@ class UserUpdate(BaseModel):
         return None if value is None else check_password_strength(value)
 
     @model_validator(mode="after")
-    def require_a_change(self) -> "UserUpdate":
+    def require_a_change(self) -> UserUpdate:
         if self.full_name is None and self.email is None and self.password is None:
             raise ValueError("Nothing to update")
         return self

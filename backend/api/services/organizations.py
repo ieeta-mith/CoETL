@@ -184,7 +184,14 @@ class OrganizationStore:
         try:
             response = await (
                 self._table(user, MEMBERS_TABLE)
-                .insert({"organization_id": org_id, "email": email, "role": role, "invited_by_email": user.email.lower()})
+                .insert(
+                    {
+                        "organization_id": org_id,
+                        "email": email,
+                        "role": role,
+                        "invited_by_email": user.email.lower(),
+                    }
+                )
                 .execute()
             )
         except APIError as exc:

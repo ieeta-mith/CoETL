@@ -126,8 +126,8 @@ def parse_forwarded_allow_ips(raw: str) -> tuple[str, ...]:
                 ipaddress.ip_network(item, strict=False)
             else:
                 ipaddress.ip_address(item)
-        except ValueError:
-            raise ConfigError(f"FORWARDED_ALLOW_IPS entry {item!r} is not an IP address, a network, or '*'")
+        except ValueError as exc:
+            raise ConfigError(f"FORWARDED_ALLOW_IPS entry {item!r} is not an IP address, a network, or '*'") from exc
         entries.append(item)
     return tuple(dict.fromkeys(entries))
 

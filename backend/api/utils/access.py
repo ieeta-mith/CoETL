@@ -38,7 +38,9 @@ def owner_query() -> str | None:
     return Query(
         None,
         pattern=UUID_PATTERN,
-        description="Whose namespace the workflow is in, when it is not the caller's own: a person's or an organization's",
+        description=(
+            "Whose namespace the workflow is in, when it is not the caller's own: a person's or an organization's"
+        ),
     )
 
 

@@ -14,7 +14,7 @@ import logging
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, field_validator
 
 from api.services.workflows import (
     CollaboratorExists,
@@ -85,7 +85,11 @@ async def shared_with_me(
     shared = []
     for row in rows:
         held = standing_of(row, user)
-        mine = next((e for e in row.get("workflow_collaborators") or [] if str(e.get("email", "")).lower() == user.email.lower()), None)
+        collaborators = row.get("workflow_collaborators") or []
+        mine = next(
+            (e for e in collaborators if str(e.get("email", "")).lower() == user.email.lower()),
+            None,
+        )
         if held is None or mine is None:
             continue
         sees_runs = held.can("logs")
@@ -137,7 +141,9 @@ async def add_collaborator(
     except CollaboratorNotAllowed as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, NOT_ALLOWED) from exc
     except TooManyCollaborators as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "A workflow can be shared with at most 50 people") from exc
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "A workflow can be shared with at most 50 people"
+        ) from exc
     except StoreError as exc:
         raise _unavailable(exc) from exc
     logger.info("Shared workflow %s of namespace %s as %s", slug, access.owner_id, invitation.role)

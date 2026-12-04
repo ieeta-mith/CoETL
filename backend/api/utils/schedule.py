@@ -7,7 +7,7 @@ from re-reading the fields, and refuses the combinations that do not mean anythi
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Literal
 
 from api.utils.dag_factory import DagValidationError, parse_start_date
@@ -36,7 +36,7 @@ def execution_mode(schedule: str | None, start_date: str | None, *, now: datetim
     except DagValidationError as exc:
         raise ScheduleRejected(str(exc)) from exc
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    if moment <= (now or datetime.now(timezone.utc)):
+        moment = moment.replace(tzinfo=UTC)
+    if moment <= (now or datetime.now(UTC)):
         raise ScheduleRejected("That time has already passed")
     return "later"
