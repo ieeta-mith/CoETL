@@ -16,7 +16,13 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 
-from api.schemas.organization import Invitation, Offer, OrganizationCreate, OrganizationUpdate, RoleChange
+from api.schemas.organization import (
+    Invitation,
+    Offer,
+    OrganizationCreate,
+    OrganizationUpdate,
+    RoleChange,
+)
 from api.services.organizations import (
     InvalidChange,
     MemberExists,
@@ -174,7 +180,9 @@ async def my_organizations(
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_organization(
-    body: OrganizationCreate, user: CurrentUser = Depends(get_current_user), store: OrganizationStore = Depends(get_store)
+    body: OrganizationCreate,
+    user: CurrentUser = Depends(get_current_user),
+    store: OrganizationStore = Depends(get_store),
 ) -> dict:
     """Make an organization. Whoever makes it owns it."""
     try:
@@ -256,7 +264,9 @@ async def add_member(
     except MemberExists as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, "That address already belongs to this organization") from exc
     except TooManyMembers as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "An organization can have at most 200 members") from exc
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "An organization can have at most 200 members"
+        ) from exc
     except NotPermitted as exc:
         raise _forbidden() from exc
     except InvalidChange as exc:

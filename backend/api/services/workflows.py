@@ -297,7 +297,14 @@ class WorkflowStore:
         try:
             response = await (
                 self._sharing(user)
-                .insert({"workflow_id": workflow_id, "email": email, "role": role, "invited_by_email": user.email.lower()})
+                .insert(
+                    {
+                        "workflow_id": workflow_id,
+                        "email": email,
+                        "role": role,
+                        "invited_by_email": user.email.lower(),
+                    }
+                )
                 .execute()
             )
         except APIError as exc:

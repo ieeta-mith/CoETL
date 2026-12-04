@@ -20,7 +20,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
-from typing import Callable
+from collections.abc import Callable
 
 _NAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 
@@ -82,7 +82,7 @@ class DatabaseHostPolicy:
             if not _NAME.fullmatch(host) or ".." in host:
                 raise HostRefused("Database host is not a valid host name or address") from None
             if host.lower() == "localhost" or host.lower().endswith(".localhost"):
-                raise HostRefused("Database host is not permitted")
+                raise HostRefused("Database host is not permitted") from None
             addresses = [_unmapped(ipaddress.ip_address(a)) for a in self._resolver(host.lower())]
             named = True
 

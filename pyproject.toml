@@ -16,3 +16,15 @@ branch = true
 [tool.coverage.report]
 show_missing = true
 exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "RUF"]
+# A FastAPI route's `Depends(...)`/`Query(...)` default argument is the framework's own pattern,
+# not the mutable-default-argument bug this rule otherwise catches.
+# UP042: `class Role(str, Enum)` is kept over `StrEnum` deliberately - str(Role.OWNER) differs
+# between the two ("Role.OWNER" vs "owner"), and nothing here has been audited against that.
+ignore = ["B008", "UP042"]

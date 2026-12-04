@@ -13,11 +13,9 @@ registry file and fails when the two differ.
 
 from __future__ import annotations
 
-from typing import Optional
-
 # (type, subtype, label), each in the form the compiler derives from the editor's text: lower case,
 # with spaces and hyphens as underscores.
-COMPONENTS: frozenset[tuple[str, Optional[str], str]] = frozenset(
+COMPONENTS: frozenset[tuple[str, str | None, str]] = frozenset(
     {
         ("extraction", None, "csv"),
         ("transformation", "cohorts", "to_key_value"),

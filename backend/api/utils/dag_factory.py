@@ -14,11 +14,12 @@ the API and from a test run inside the Airflow image.
 
 from __future__ import annotations
 
+import itertools
 import keyword
 import logging
 import os
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -139,7 +140,7 @@ def parse_start_date(value: str) -> datetime:
     except ValueError as exc:
         raise DagValidationError(f"start_date {value!r} is not an ISO-8601 date") from exc
     if len(value.strip()) > 10 and parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     return parsed
 
 
@@ -154,7 +155,7 @@ def _render_start_date(value: Any) -> str:
     if isinstance(value, str):
         parsed = parse_start_date(value)
         if parsed.tzinfo is not None:
-            moment = parsed.astimezone(timezone.utc)
+            moment = parsed.astimezone(UTC)
             return (
                 f"datetime({moment.year}, {moment.month}, {moment.day}, "
                 f"{moment.hour}, {moment.minute}, tzinfo=timezone.utc)"
@@ -205,7 +206,7 @@ def render_dag(config: dict, user_id: str | None = None, *, dags_folder: str | N
     definitions: list[str] = []
     dependencies: list[str] = []
 
-    for task_id, task in zip(task_ids, tasks):
+    for task_id, task in zip(task_ids, tasks, strict=False):
         segments = [_identifier(task.get("type"), "task type")]
         if task.get("subtype"):
             segments.append(_identifier(task["subtype"], "task subtype"))
@@ -253,7 +254,7 @@ def render_dag(config: dict, user_id: str | None = None, *, dags_folder: str | N
     # rules produce.
     dependencies.extend(
         f"    {upstream} >> {downstream}"
-        for upstream, downstream in zip(task_ids, task_ids[1:])
+        for upstream, downstream in itertools.pairwise(task_ids)
     )
 
     body = "\n".join(definitions)
@@ -298,7 +299,7 @@ def dag_file_relative(dag_id: str, user_id: str | None = None, *, output_dir: st
 def dag_file_modified(dag_id: str, user_id: str | None = None, *, output_dir: str | None = None) -> datetime:
     """When the file holding `dag_id` last changed: what the scheduler has to have read to be current."""
     path = dag_file_path(dag_id, user_id, output_dir=output_dir)
-    return datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+    return datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
 
 
 def generate_dag(config: dict, user_id: str | None = None, *, output_dir: str | None = None) -> str:
