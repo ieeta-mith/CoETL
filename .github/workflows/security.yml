@@ -1,0 +1,89 @@
+name: Security scanning
+
+on:
+  pull_request:
+  schedule:
+    # Mondays at 06:00 UTC. Advisories and image CVEs move even when nothing in the tree does.
+    - cron: "0 6 * * 1"
+
+jobs:
+  npm-audit:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.1"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      # Scoped to the runtime tree: the one known finding (braces, via eslint-config-next's own
+      # dependency chain) is dev-tooling-only, has no patched version yet, and its only "fix" is
+      # the downgrade this project does not do silently.
+      - run: npm audit --omit=dev
+
+  pip-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install pip-audit
+      - run: pip-audit -r airflow/requirements-airflow.txt
+      - run: pip-audit -r backend/requirements.txt
+
+  discover-supabase-images:
+    runs-on: ubuntu-latest
+    outputs:
+      images: ${{ steps.list.outputs.images }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: list
+        run: |
+          images=$(grep -oP '(?<=image: ).*' supabase/docker-compose.yml | jq -R -s -c 'split("\n") | map(select(length > 0))')
+          echo "images=$images" >> "$GITHUB_OUTPUT"
+
+  # Report-only, not a merge gate: a vendored image can carry a known, already-weighed finding
+  # (for example Airflow 3.3.2's constraints still pin urllib3/aiohttp/certifi/PyJWT/tornado
+  # versions behind their fixes - tracked separately, not reachable from the seven allowed
+  # components, and deliberately not overridden to avoid diverging from Airflow's tested set).
+  # These jobs surface new findings for review rather than failing a PR on one already accepted.
+  trivy-supabase:
+    needs: discover-supabase-images
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJson(needs.discover-supabase-images.outputs.images) }}
+    steps:
+      # Pinned by commit, not tag: aquasecurity/trivy-action tags were force-pushed in a 2026-03
+      # supply-chain compromise. This SHA is v0.36.0.
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: ${{ matrix.image }}
+          severity: "CRITICAL,HIGH"
+          exit-code: "0"
+          format: "table"
+          output: trivy-report.txt
+      - run: cat trivy-report.txt >> "$GITHUB_STEP_SUMMARY"
+
+  trivy-airflow:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Built from the Dockerfile directly, not `docker compose build`: the base compose file
+      # requires every service's secrets to interpolate, even to build one image, and none
+      # exist on this runner.
+      - run: docker build --target runtime -t coetl-airflow:3.3.2 ./airflow
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: coetl-airflow:3.3.2
+          severity: "CRITICAL,HIGH"
+          exit-code: "0"
+          format: "table"
+          output: trivy-report.txt
+      - run: cat trivy-report.txt >> "$GITHUB_STEP_SUMMARY"
