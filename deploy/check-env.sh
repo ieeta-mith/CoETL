@@ -12,7 +12,8 @@
 # shared with another, or that a compose file would misread; keys that do not agree with the secret
 # they are signed with, or a token that has expired; and the settings that are fine on a laptop and a
 # mistake on a public machine - email confirmation off, the API docs on, an address that is not
-# https, a placeholder where a real value belongs.
+# https (unless ALLOW_PLAINTEXT_HTTP says there is no domain to certify), a placeholder where a real
+# value belongs.
 
 set -eu
 
@@ -231,14 +232,22 @@ esac
 for name in SUPABASE_BIND_HOST API_BIND_HOST WEB_BIND_HOST; do
     is "$name" 0.0.0.0 && warn "$name is 0.0.0.0: the service is reachable from every interface, not through the reverse proxy only"
 done
+# PROXY_BIND_HOST is excluded above on purpose: the reverse proxy is the one service meant to be
+# reachable from outside loopback, so 0.0.0.0 there is its normal, not its mistake.
 
-# An address a browser or a mail link will use has to be https and has to be a real one.
+# An address a browser or a mail link will use has to be https and has to be a real one - unless
+# ALLOW_PLAINTEXT_HTTP says, explicitly, that this deployment has no domain and is reached only on a
+# private network, where there is nothing to certify in the first place. Left unset, http stays a
+# failure: that is what keeps this from quietly accepting plaintext on a deployment that does have a
+# domain and should have TLS.
+allow_http=$(lower "$(val ALLOW_PLAINTEXT_HTTP)")
 for name in SITE_URL FRONTEND_URL SUPABASE_PUBLIC_URL API_EXTERNAL_URL NEXT_PUBLIC_API_URL; do
     value=$(val "$name")
     [ -n "$value" ] || continue
     case "$value" in
         https://*) ;;
-        *) fail "$name is not an https address" ;;
+        http://*) [ "$allow_http" = true ] || fail "$name is not an https address" ;;
+        *) fail "$name is not an http(s) address" ;;
     esac
 done
 for name in $OPERATOR_VALUES; do
@@ -264,6 +273,7 @@ report "$(printf '%s\n' "$origins" | tr ',' '\n' | while read -r origin; do
         '') ;;
         *'*'*) echo "FAIL  CORS_ALLOWED_ORIGINS has a wildcard" ;;
         https://*) ;;
+        http://*) [ "$allow_http" = true ] || echo "FAIL  CORS_ALLOWED_ORIGINS has an origin that is not https" ;;
         *) echo "FAIL  CORS_ALLOWED_ORIGINS has an origin that is not https" ;;
     esac
 done | sort -u)"
@@ -278,6 +288,15 @@ report "$(printf '%s\n' "$redirects" | tr ',' '\n' | while read -r url; do
             case "$host" in
                 *'*'*) echo "FAIL  ADDITIONAL_REDIRECT_URLS has a wildcard in a host" ;;
             esac
+            ;;
+        http://*)
+            if [ "$allow_http" = true ]; then
+                case "$host" in
+                    *'*'*) echo "FAIL  ADDITIONAL_REDIRECT_URLS has a wildcard in a host" ;;
+                esac
+            else
+                echo "FAIL  ADDITIONAL_REDIRECT_URLS has an address that is not https"
+            fi
             ;;
         *) echo "FAIL  ADDITIONAL_REDIRECT_URLS has an address that is not https" ;;
     esac

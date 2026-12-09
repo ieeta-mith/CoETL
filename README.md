@@ -66,27 +66,14 @@ To try the platform on your own machine, one command starts everything and print
 
 See `dev/README.md`. The rest of this section is for a deployment.
 
-Deployment is Docker Compose on a single VM. Copy `.env.example` to `.env` and generate a real
-value for every name in it — the example file deliberately ships no assignable values, not even
-placeholders, so there is no default credential to forget to change.
+Deployment is Docker Compose on a single VM, brought up with `./deploy/start.sh` against
+`docker-compose.yml` plus `docker-compose.prod.yml` (the reverse proxy, and a resource limit per
+service). See `docs/DEPLOYMENT.md` for the full procedure: provisioning `.env`, the reverse proxy,
+backups, and developer access to Airflow and Supabase's admin surfaces, neither of which is ever
+published.
 
-The Supabase stack is its own Compose project and has to be running first, because the base stack
-joins its network:
-
-```
-docker compose --env-file .env --project-directory supabase -f supabase/docker-compose.yml up -d
-sh db/migrate.sh                        # applies db/migrations to the running database, once each
-sh db/generate-worker-token.sh --update-env   # the token workers read uploaded files with
-docker compose up -d
-```
-
-`db/migrate.sh` runs again whenever a change adds a migration; what it has applied is recorded in
-the database, so it only ever applies what is new. The worker token is for a database role that can
-read the uploads bucket and nothing else; it expires after a year and is renewed with the same
-command.
-
-The domain, reverse proxy and TLS termination are not decided yet; nothing here hardcodes a
-domain, and services listen on configurable internal ports.
+No domain is hardcoded anywhere in this repository; services listen on configurable internal
+ports, and the reverse proxy's own address and port are configuration, not a fixed choice.
 
 ## License
 

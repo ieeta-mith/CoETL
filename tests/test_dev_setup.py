@@ -23,8 +23,9 @@ DEV = REPO_ROOT / "dev"
 ENV_EXAMPLE = REPO_ROOT / ".env.example"
 
 # Left empty on purpose: an optional Studio feature that sends schema outside, a path with a
-# default, and the proxy trust list - the dev stack has no reverse proxy, so 127.0.0.1 is right.
-OPTIONAL_EMPTY = {"OPENAI_API_KEY", "DAG_OUTPUT_DIR", "FORWARDED_ALLOW_IPS"}
+# default, the proxy trust list (the dev stack has no reverse proxy, so 127.0.0.1 is right), and
+# a deploy/check-env.sh setting nothing here runs.
+OPTIONAL_EMPTY = {"OPENAI_API_KEY", "DAG_OUTPUT_DIR", "FORWARDED_ALLOW_IPS", "ALLOW_PLAINTEXT_HTTP"}
 
 # What a person would try first if a password were defaulted.
 WELL_KNOWN = {"airflow", "postgres", "password", "admin", "supabase", "changeme", "secret", "demo", "test"}
@@ -256,6 +257,18 @@ def test_local_data_and_credentials_are_never_committed():
     ignore = (REPO_ROOT / ".gitignore").read_text()
     assert re.search(r"^\.env\.\*$", ignore, flags=re.MULTILINE)
     assert "!.env.example" in ignore
+
+
+def test_the_local_working_documents_are_anchored_to_the_repository_root():
+    """Unanchored, `DEPLOYMENT.md` would also hide docs/DEPLOYMENT.md - a tracked file M24 adds."""
+    ignore = (REPO_ROOT / ".gitignore").read_text()
+    for name in ("CLAUDE.md", "MIGRATION_PLAN.md", "DEPLOYMENT.md"):
+        assert re.search(rf"^/{re.escape(name)}$", ignore, flags=re.MULTILINE), name
+        # Mutation check: the unanchored form is also present somewhere else in the file's
+        # history of this exact bug, so assert it is *not* what is live - a bare pattern would
+        # still make this assertion pass if the regex above were accidentally satisfied by
+        # coincidence, which the anchor (^/) rules out.
+        assert not re.search(rf"^{re.escape(name)}$", ignore, flags=re.MULTILINE), name
 
 
 def test_the_sample_file_is_acceptable_to_the_upload_route_and_is_synthetic():

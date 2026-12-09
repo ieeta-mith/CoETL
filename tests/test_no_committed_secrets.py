@@ -212,6 +212,14 @@ def test_every_exception_is_still_needed():
 # --- the reference file ----------------------------------------------------------------------------------------
 
 
+# Read by deploy/check-env.sh and nothing else, on purpose: it is a deploy-time policy toggle
+# about what that script accepts, not a value the running application behaves differently for.
+# Excluded here by name, not by weakening the exclusion of deploy/ itself - every other name
+# deploy/ reads is also read by the stack it configures, and this is checked once each so a
+# future name added for the same reason has to earn its own line, not fall through a wider one.
+NOT_READ_BY_THE_APPLICATION_ITSELF = {"ALLOW_PLAINTEXT_HTTP"}
+
+
 def test_every_name_in_the_reference_is_read_by_something():
     """A name nothing reads is a value an operator is asked for, and a secret held, for no reason."""
     readers = [
@@ -228,5 +236,16 @@ def test_every_name_in_the_reference_is_read_by_something():
                 pass
     assert len(readers) > 100
     names = re.findall(r"^([A-Z_0-9]+)=", (REPO_ROOT / ".env.example").read_text(), flags=re.MULTILINE)
-    unread = [name for name in names if not re.search(rf"\b{re.escape(name)}\b", text)]
+    unread = [
+        name for name in names
+        if name not in NOT_READ_BY_THE_APPLICATION_ITSELF and not re.search(rf"\b{re.escape(name)}\b", text)
+    ]
     assert not unread, f"in .env.example and read by nothing: {unread}"
+
+
+def test_the_exception_above_is_still_true_and_still_needed():
+    """Mirrors test_every_exception_is_still_needed: the exception is read by check-env.sh, and would
+    fail the test above without it (so it is not stale)."""
+    check_env = (REPO_ROOT / "deploy" / "check-env.sh").read_text()
+    for name in NOT_READ_BY_THE_APPLICATION_ITSELF:
+        assert re.search(rf"\b{re.escape(name)}\b", check_env), f"{name} is no longer read by check-env.sh"
