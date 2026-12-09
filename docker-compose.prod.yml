@@ -71,11 +71,16 @@ services:
   # The reverse proxy, and the only service this overlay publishes beyond loopback. It reaches
   # coetl-api and coetl-web by their container names on coetl-internal, not through either
   # service's own (loopback-bound) published port, so FORWARDED_ALLOW_IPS has to name this
-  # network's subnet rather than 127.0.0.1 - see the entry below and .env.example.
+  # network's subnet rather than 127.0.0.1 - see the entry below and .env.example. It also joins
+  # `supabase` - the same network coetl-api joins in the base file - for exactly one reason: a
+  # sign-up-confirmation or password-reset email points at the gateway's own /auth/v1/verify, and
+  # that link has to be reachable the same way the app is. Nothing else of the gateway's is
+  # forwarded; see deploy/Caddyfile.
   caddy:
     image: caddy:2.10.2-alpine
     networks:
       - coetl-internal
+      - supabase
     ports:
       - "${PROXY_BIND_HOST:-0.0.0.0}:${PROXY_PORT:?required}:8080"
     volumes:

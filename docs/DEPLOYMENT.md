@@ -53,8 +53,10 @@ from the general guidance in `deploy/README.md`:
 - `SITE_URL`, `FRONTEND_URL`, `NEXT_PUBLIC_API_URL`, `SUPABASE_PUBLIC_URL`, `API_EXTERNAL_URL`,
   `CORS_ALLOWED_ORIGINS` and `ADDITIONAL_REDIRECT_URLS` are `http://<vm-address>:<port>`, not
   `https://`.
-- Because the browser reaches both the proxy and (through it) the API on the same origin,
-  `NEXT_PUBLIC_API_URL` is the *same* address as `SITE_URL` - there is no separate API host.
+- Because the browser reaches the proxy, the API and the gateway's auth prefix all on the same
+  origin (§4), `NEXT_PUBLIC_API_URL` and `SUPABASE_PUBLIC_URL` are the *same* address as
+  `SITE_URL` - there is no separate API host or gateway host. `API_EXTERNAL_URL` is that same
+  address with `/auth/v1` appended, e.g. `http://<vm-address>:8081/auth/v1`.
 - Set `ALLOW_PLAINTEXT_HTTP=true`. Without it, `deploy/check-env.sh` fails every address above
   for not being `https`, which is the right default for a deployment that does have a domain.
   **If a domain is added later, set this back to `false` (or remove it)** - leaving it `true`
@@ -88,16 +90,26 @@ stops everything and keeps the data.
 ## 4. The reverse proxy
 
 [Caddy](https://caddyserver.com), configured by `deploy/Caddyfile`, is the only thing this
-deployment publishes beyond loopback. It forwards exactly two prefixes:
+deployment publishes beyond loopback. It forwards exactly three prefixes:
 
 | Path | Goes to |
 |---|---|
 | `/api/*` | `coetl-api` |
+| `/auth/v1/*` | the Supabase gateway's auth prefix |
 | everything else | `coetl-web` |
 
-Nothing is forwarded to the Supabase gateway. The browser never calls it directly - `coetl-web`
-only ever talks to `coetl-api`, and the API reaches PostgREST and Storage over the internal
-network - so there is nothing for the proxy to forward there.
+`/auth/v1/*` is the one deliberate exception to "nothing forwards to the Supabase gateway": the
+auth service (GoTrue) emails sign-up-confirmation and password-reset links that point directly
+at its own `/auth/v1/verify`, and whoever clicks one has to reach it in a browser, the same way
+they reach the app - that link is not something `coetl-web`'s own code calls, so the earlier
+reasoning ("the browser never calls the gateway", 2026-10-16) covered the SPA's own traffic but
+missed this one. Studio (`/`) and postgres-meta (`/pg/`) are not forwarded and stay reachable
+only over a tunnel, exactly as before - this is the one gateway prefix a real user's browser has
+to reach, not a reason to open the rest of it.
+
+`SUPABASE_PUBLIC_URL` and `API_EXTERNAL_URL` (§2) have to be set to this same address and
+`PROXY_PORT`, with `/auth/v1` appended for the latter, so the links GoTrue builds actually point
+at the proxy rather than at a port nothing outside the VM can reach.
 
 It serves plain HTTP: there is no domain yet for a certificate to name, and this is reachable
 only on a private network. `PROXY_PORT` (no universal default - pick whatever is open on this
