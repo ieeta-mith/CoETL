@@ -73,6 +73,14 @@ def test_the_proxy_image_is_pinned(prod: dict):
     assert ":" in image and not image.endswith(":latest") and "${" not in image
 
 
+def test_the_proxy_joins_the_supabase_network_for_the_auth_prefix_and_nothing_else_does(prod: dict, base: dict):
+    """Only coetl-api (base file) and caddy (here) may reach the gateway; nothing else should."""
+    assert set(prod["services"]["caddy"]["networks"]) == {"coetl-internal", "supabase"}
+    for name, service in base["services"].items():
+        if name != "coetl-api" and name != "airflow-scheduler":
+            assert "supabase" not in service.get("networks", []), name
+
+
 def test_the_internal_network_gets_a_fixed_subnet_so_forwarded_allow_ips_has_one_value_to_name(prod: dict):
     subnet = prod["networks"]["coetl-internal"]["ipam"]["config"][0]["subnet"]
     # Documented in .env.example's FORWARDED_ALLOW_IPS comment; a change to one without the
@@ -89,13 +97,20 @@ def test_every_variable_the_overlay_reads_is_documented(prod_text: str):
 # --- the Caddyfile -----------------------------------------------------------------------------
 
 
-def test_the_proxy_forwards_only_the_api_and_the_web_app(caddyfile_text: str):
+def test_the_proxy_forwards_only_the_api_the_web_app_and_the_auth_prefix(caddyfile_text: str):
     assert "reverse_proxy coetl-api:8000" in caddyfile_text
     assert "reverse_proxy coetl-web:3000" in caddyfile_text
-    # Nothing else is forwarded - in particular, never the Supabase gateway, which the browser
-    # never calls (docs/DEPLOYMENT.md).
-    assert caddyfile_text.count("reverse_proxy") == 2
-    assert "envoy" not in caddyfile_text and "api-gw" not in caddyfile_text and "supabase" not in caddyfile_text
+    # /auth/v1/* is the one deliberate exception to "nothing forwards to the gateway": GoTrue's
+    # own confirmation/reset emails link directly to it, and whoever clicks one has to reach it.
+    assert "handle /auth/v1/*" in caddyfile_text
+    assert "reverse_proxy supabase-envoy:8000" in caddyfile_text
+    assert caddyfile_text.count("reverse_proxy") == 3
+    # Studio ("/") and postgres-meta ("/pg/") stay unreachable except by tunnel - nothing in the
+    # live configuration names either path (the comments do, to explain the exclusion, so they
+    # are stripped first), and the only gateway prefix mentioned is the auth one above.
+    directives = "\n".join(line for line in caddyfile_text.splitlines() if not line.strip().startswith("#"))
+    assert "/pg/" not in directives
+    assert directives.count("handle") - directives.count("handle /") == 1  # the catch-all
 
 
 def test_the_caddyfile_hardcodes_no_domain(caddyfile_text: str):

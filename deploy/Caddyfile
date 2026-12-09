@@ -1,10 +1,17 @@
 # CoETL - production reverse proxy.
 #
-# Read by the `caddy` service in docker-compose.prod.yml. Forwards exactly two things: /api/*
-# to the backend, everything else to the web application. Nothing forwards to the Supabase
-# gateway - the browser never calls it, see docs/DEPLOYMENT.md - and nothing here names a
-# domain: `coetl-api` and `coetl-web` are this stack's own container names on the
-# `coetl-internal` network, not addresses anyone outside it resolves.
+# Read by the `caddy` service in docker-compose.prod.yml. Forwards three things: /api/* to the
+# backend, /auth/v1/* to the Supabase gateway's auth prefix, everything else to the web
+# application. Nothing here names a domain: `coetl-api`, `coetl-web` and `supabase-envoy` are
+# container names on this stack's own networks, not addresses anyone outside them resolves.
+#
+# /auth/v1/* is forwarded, and nothing else of the gateway's, for one specific reason: GoTrue
+# (the auth service) emails sign-up-confirmation and password-reset links that point at its own
+# /auth/v1/verify, and whoever clicks one has to be able to reach it directly in a browser - this
+# is not the SPA's own API traffic, which never touches the gateway at all (coetl-web only calls
+# coetl-api; see docs/DEPLOYMENT.md). Studio ("/") and postgres-meta ("/pg/") are not forwarded
+# and stay reachable only over an SSH tunnel, exactly as before - this is the one gateway prefix
+# a real user's browser has to reach, not a reason to open the rest of it.
 #
 # Plain HTTP: no domain exists yet for a certificate to name, and this listens only on a
 # private network (docs/DEPLOYMENT.md's current deployment target). The day a domain exists,
@@ -26,6 +33,10 @@
 
 	handle /api/* {
 		reverse_proxy coetl-api:8000
+	}
+
+	handle /auth/v1/* {
+		reverse_proxy supabase-envoy:8000
 	}
 
 	handle {
