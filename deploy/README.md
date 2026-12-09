@@ -15,6 +15,8 @@ scripts give it ninety seconds and try again, but a newer Node does not need tha
 | `rotate.sh` | Replaces one secret in `.env`, and everything made from it. |
 | `set-db-passwords.sh` | Tells a running database about a password that was rotated. |
 | `reset-pooler.sh` | Makes the connection pooler forget the database login it stored. |
+| `start.sh` | Brings the production stack up, reports its status, follows its logs, or stops it. See `docs/DEPLOYMENT.md`. |
+| `backup.sh` | Dumps both databases and the uploads volume to a local directory. Called by `start.sh backup`. |
 
 ## Setting up
 

@@ -1,0 +1,44 @@
+# CoETL - production reverse proxy.
+#
+# Read by the `caddy` service in docker-compose.prod.yml. Forwards exactly two things: /api/*
+# to the backend, everything else to the web application. Nothing forwards to the Supabase
+# gateway - the browser never calls it, see docs/DEPLOYMENT.md - and nothing here names a
+# domain: `coetl-api` and `coetl-web` are this stack's own container names on the
+# `coetl-internal` network, not addresses anyone outside it resolves.
+#
+# Plain HTTP: no domain exists yet for a certificate to name, and this listens only on a
+# private network (docs/DEPLOYMENT.md's current deployment target). The day a domain exists,
+# this file is where TLS termination gets added - a `tls` directive per site block, or a
+# redirect to a site block that has one - not a reason to replace the proxy.
+
+{
+	# No admin API: nothing needs to reconfigure Caddy at runtime, and the admin socket is one
+	# more thing to make unreachable from outside the container instead of just not creating.
+	admin off
+}
+
+:8080 {
+	# Answered by Caddy itself, not proxied: the container healthcheck in docker-compose.prod.yml
+	# uses this, and it should say Caddy is up even if an upstream is briefly not.
+	handle /health {
+		respond "ok" 200
+	}
+
+	handle /api/* {
+		reverse_proxy coetl-api:8000
+	}
+
+	handle {
+		reverse_proxy coetl-web:3000
+	}
+
+	encode gzip
+
+	# Method, path and status, never a header or a body - nothing a request carries is cohort
+	# data, but the standing rule against logging payloads is easiest to keep by never giving
+	# this proxy anything to log beyond what identifies the request.
+	log {
+		output stdout
+		format console
+	}
+}

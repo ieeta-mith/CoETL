@@ -232,8 +232,10 @@ docker-compose.override.yml
 shared-data/
 
 # ---------------------------------------------------------------------------
-# Working documents (kept locally, not part of the repository)
+# Working documents (kept locally, not part of the repository). Anchored to the repository root:
+# unanchored, each pattern would also hide a same-named file anywhere else in the tree - which is
+# exactly what would happen to a future, tracked docs/DEPLOYMENT.md otherwise.
 # ---------------------------------------------------------------------------
-CLAUDE.md
-MIGRATION_PLAN.md
-DEPLOYMENT.md
+/CLAUDE.md
+/MIGRATION_PLAN.md
+/DEPLOYMENT.md

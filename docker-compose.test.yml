@@ -44,6 +44,7 @@ services:
       - ./supabase:/workspace/supabase:ro
       - ./.env.example:/workspace/.env.example:ro
       - ./docker-compose.yml:/workspace/docker-compose.yml:ro
+      - ./docker-compose.prod.yml:/workspace/docker-compose.prod.yml:ro
       # The local test stack: its overlays and scripts are checked as files, and the environment
       # generator is run for real.
       - ./dev:/workspace/dev:ro
