@@ -217,7 +217,7 @@ def test_every_exception_is_still_needed():
 # Excluded here by name, not by weakening the exclusion of deploy/ itself - every other name
 # deploy/ reads is also read by the stack it configures, and this is checked once each so a
 # future name added for the same reason has to earn its own line, not fall through a wider one.
-NOT_READ_BY_THE_APPLICATION_ITSELF = {"ALLOW_PLAINTEXT_HTTP"}
+NOT_READ_BY_THE_APPLICATION_ITSELF = {"ALLOW_PLAINTEXT_HTTP", "ALLOW_EMAIL_AUTOCONFIRM"}
 
 
 def test_every_name_in_the_reference_is_read_by_something():

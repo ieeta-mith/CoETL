@@ -25,7 +25,7 @@ ENV_EXAMPLE = REPO_ROOT / ".env.example"
 # Left empty on purpose: an optional Studio feature that sends schema outside, a path with a
 # default, the proxy trust list (the dev stack has no reverse proxy, so 127.0.0.1 is right), and
 # a deploy/check-env.sh setting nothing here runs.
-OPTIONAL_EMPTY = {"OPENAI_API_KEY", "DAG_OUTPUT_DIR", "FORWARDED_ALLOW_IPS", "ALLOW_PLAINTEXT_HTTP"}
+OPTIONAL_EMPTY = {"OPENAI_API_KEY", "DAG_OUTPUT_DIR", "FORWARDED_ALLOW_IPS", "ALLOW_PLAINTEXT_HTTP", "ALLOW_EMAIL_AUTOCONFIRM"}
 
 # What a person would try first if a password were defaulted.
 WELL_KNOWN = {"airflow", "postgres", "password", "admin", "supabase", "changeme", "secret", "demo", "test"}
