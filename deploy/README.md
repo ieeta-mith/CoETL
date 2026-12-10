@@ -35,7 +35,9 @@ else:
 | `SUPABASE_PUBLIC_URL`, `API_EXTERNAL_URL` | The address the auth service builds its email links from. `API_EXTERNAL_URL` ends in `/auth/v1`. |
 | `ADDITIONAL_REDIRECT_URLS` | Where a sign-in or reset link may send someone back to. `https://host/**` is fine; a wildcard in the host is not. |
 | `DISABLE_SIGNUP` | `true` or `false`: whether anyone can register. It is a decision, so it has no default. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SENDER_NAME`, `SMTP_ADMIN_EMAIL` | A real mail provider. Email confirmation is on, so without a working sender nobody can finish signing up. |
+| `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SENDER_NAME`, `SMTP_ADMIN_EMAIL` | A real mail provider. Email confirmation is on, so without a working sender nobody can finish signing up. May stay empty if `ALLOW_EMAIL_AUTOCONFIRM` is set (below). |
+| `SMTP_PORT` | Same as above, but **not** optional even with `ALLOW_EMAIL_AUTOCONFIRM` set: the auth service's config loader parses it as an integer at startup and crashes on an empty string. Give it a placeholder number (`587` is a normal SMTP port) when there is no provider yet. |
+| `ALLOW_EMAIL_AUTOCONFIRM` | Opt-in, same shape as `ALLOW_PLAINTEXT_HTTP`: set it to `true` to allow `ENABLE_EMAIL_AUTOCONFIRM=true` and an empty SMTP block (except `SMTP_PORT`, above), for a deployment with no mail provider yet. Signing up then creates an account with no proof the address is real, and nobody can reset a forgotten password until a provider exists. Flip it back to `false` (or remove it) the day one does. |
 
 Then check it:
 

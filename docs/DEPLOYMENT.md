@@ -62,6 +62,19 @@ from the general guidance in `deploy/README.md`:
   **If a domain is added later, set this back to `false` (or remove it)** - leaving it `true`
   would let a deployment that should have TLS pass this check without it.
 
+**No mail provider yet?** The auth service needs a real SMTP account to send sign-up-confirmation
+and password-reset email - see `deploy/README.md`'s table for what it needs (host, port, a
+sender) and where that comes from (a provider like Resend/Postmark/SendGrid/Mailgun, or an
+institutional mail relay). Until one is set up, set `ALLOW_EMAIL_AUTOCONFIRM=true` and leave the
+`SMTP_*` names empty, **except `SMTP_PORT`**: the auth service's config loader parses that one as
+an integer at startup and crashes on an empty string regardless of whether autoconfirm means it's
+never used (confirmed against the real stack - `GOTRUE_SMTP_PORT` failing to parse `""` as an int
+is a fatal error, not a skipped feature). Give it a placeholder number instead, e.g.
+`SMTP_PORT=587`. With that done, `ENABLE_EMAIL_AUTOCONFIRM=true` is allowed, so sign-up completes
+without a confirmation email. **This means anyone can register with any email address, verified
+or not, and nobody can reset a forgotten password** - set up a provider and flip both
+`ALLOW_EMAIL_AUTOCONFIRM` and `ENABLE_EMAIL_AUTOCONFIRM` back to `false` once one exists.
+
 Then:
 
 ```sh

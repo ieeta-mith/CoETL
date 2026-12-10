@@ -79,7 +79,7 @@ set_var "$env" NEXT_PUBLIC_API_URL http://127.0.0.1:8000
 # too: nothing in the dev stack sits behind a reverse proxy). ALLOW_PLAINTEXT_HTTP is a
 # deploy/check-env.sh setting, and nothing here runs that check - the dev stack uses
 # http://localhost URLs regardless. All four stay empty on purpose.
-missing=$(grep -E '^[A-Z_0-9]+=$' "$env" | grep -v -E '^(OPENAI_API_KEY|DAG_OUTPUT_DIR|FORWARDED_ALLOW_IPS|ALLOW_PLAINTEXT_HTTP)=$' || true)
+missing=$(grep -E '^[A-Z_0-9]+=$' "$env" | grep -v -E '^(OPENAI_API_KEY|DAG_OUTPUT_DIR|FORWARDED_ALLOW_IPS|ALLOW_PLAINTEXT_HTTP|ALLOW_EMAIL_AUTOCONFIRM)=$' || true)
 if [ -n "$missing" ]; then
     echo "make-env: these names have no value:" >&2
     echo "$missing" >&2

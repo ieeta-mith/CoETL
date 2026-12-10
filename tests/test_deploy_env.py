@@ -410,6 +410,50 @@ def test_the_checker_never_prints_a_value(ready):
             assert value not in output, name
 
 
+def test_autoconfirm_and_an_empty_smtp_block_fail_unless_allowed(ready):
+    """ALLOW_EMAIL_AUTOCONFIRM is opt-in, the same shape as ALLOW_PLAINTEXT_HTTP."""
+    write_env(ready, {"ENABLE_EMAIL_AUTOCONFIRM": "true"})
+    result = check(ready)
+    assert result.returncode == 1
+    assert "ENABLE_EMAIL_AUTOCONFIRM must be false" in result.stdout
+
+    write_env(ready, {
+        "ALLOW_EMAIL_AUTOCONFIRM": "true",
+        "ENABLE_EMAIL_AUTOCONFIRM": "true",
+        "SMTP_HOST": "", "SMTP_PORT": "587", "SMTP_USER": "", "SMTP_PASS": "", "SMTP_SENDER_NAME": "", "SMTP_ADMIN_EMAIL": "",
+    })
+    result = check(ready)
+    assert result.returncode == 0, result.stdout
+    assert "ENABLE_EMAIL_AUTOCONFIRM must be false" not in result.stdout
+    assert "SMTP_HOST has no value" not in result.stdout
+
+
+def test_smtp_port_is_not_excused_even_with_the_opt_in(ready):
+    """GoTrue's own config loader parses SMTP_PORT as an integer at startup and crashes on an
+    empty string, autoconfirm or not - confirmed against the real stack."""
+    write_env(ready, {
+        "ALLOW_EMAIL_AUTOCONFIRM": "true",
+        "ENABLE_EMAIL_AUTOCONFIRM": "true",
+        "SMTP_HOST": "", "SMTP_PORT": "", "SMTP_USER": "", "SMTP_PASS": "", "SMTP_SENDER_NAME": "", "SMTP_ADMIN_EMAIL": "",
+    })
+    result = check(ready)
+    assert result.returncode == 1
+    assert "SMTP_PORT has no value" in result.stdout
+
+
+def test_the_autoconfirm_escape_hatch_does_not_excuse_other_mistakes(ready):
+    """The opt-in widens exactly what it says, not every other check."""
+    write_env(ready, {
+        "ALLOW_EMAIL_AUTOCONFIRM": "true",
+        "ENABLE_EMAIL_AUTOCONFIRM": "true",
+        "SMTP_HOST": "", "SMTP_PORT": "587", "SMTP_USER": "", "SMTP_PASS": "", "SMTP_SENDER_NAME": "", "SMTP_ADMIN_EMAIL": "",
+        "ENABLE_PHONE_AUTOCONFIRM": "true",
+    })
+    result = check(ready)
+    assert result.returncode == 1
+    assert "ENABLE_PHONE_AUTOCONFIRM must be false" in result.stdout
+
+
 # --- rotating ------------------------------------------------------------------------------------------
 
 

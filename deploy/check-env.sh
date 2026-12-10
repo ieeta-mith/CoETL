@@ -35,6 +35,16 @@ val() { get_var "$file" "$1"; }
 
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
+# ALLOW_EMAIL_AUTOCONFIRM says there is no mail provider yet: ENABLE_EMAIL_AUTOCONFIRM may be true,
+# and most SMTP_* names may stay empty. Left unset, both still fail - that is what keeps a
+# deployment that does have a provider from accepting unverified sign-ups by accident.
+# SMTP_PORT is not among them even then: GoTrue's own config loader parses it as an integer at
+# startup regardless of whether autoconfirm means it is never used, and crashes on an empty string
+# (confirmed against the real stack) - it needs a placeholder number, not nothing.
+allow_autoconfirm=$(lower "$(val ALLOW_EMAIL_AUTOCONFIRM)")
+effective_optional="$OPTIONAL_VALUES"
+[ "$allow_autoconfirm" = true ] && effective_optional="$effective_optional SMTP_HOST SMTP_USER SMTP_PASS SMTP_SENDER_NAME SMTP_ADMIN_EMAIL"
+
 # --- the file itself -----------------------------------------------------------------------------
 
 if [ -n "$(find "$file" -maxdepth 0 \( -perm -g=r -o -perm -g=w -o -perm -g=x -o -perm -o=r -o -perm -o=w -o -perm -o=x \) 2>/dev/null)" ]; then
@@ -56,7 +66,7 @@ for name in $names; do
         fail "$name is missing"
     elif [ "$count" -gt 1 ]; then
         fail "$name is defined more than once"
-    elif [ -z "$(val "$name")" ] && ! in_list "$name" "$OPTIONAL_VALUES"; then
+    elif [ -z "$(val "$name")" ] && ! in_list "$name" "$effective_optional"; then
         if in_list "$name" "$OPERATOR_VALUES"; then
             fail "$name has no value (it depends on where this is deployed)"
         else
@@ -208,7 +218,10 @@ fi
 is() { [ "$(val "$1")" = "$2" ]; }
 set_but_not() { [ -n "$(val "$1")" ] && ! is "$1" "$2"; }
 
-for name in ENABLE_EMAIL_AUTOCONFIRM ENABLE_PHONE_AUTOCONFIRM ENABLE_ANONYMOUS_USERS; do
+if [ "$allow_autoconfirm" != true ]; then
+    set_but_not ENABLE_EMAIL_AUTOCONFIRM false && fail "ENABLE_EMAIL_AUTOCONFIRM must be false: it lets an address nobody controls register, or sign in with no account"
+fi
+for name in ENABLE_PHONE_AUTOCONFIRM ENABLE_ANONYMOUS_USERS; do
     set_but_not "$name" false && fail "$name must be false: it lets an address nobody controls register, or sign in with no account"
 done
 for name in DISABLE_SIGNUP ENABLE_EMAIL_SIGNUP ENABLE_PHONE_SIGNUP FUNCTIONS_VERIFY_JWT; do
