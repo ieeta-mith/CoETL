@@ -1,0 +1,9 @@
+# Test dependencies. Installed only into the `test` build stage, never into the runtime image.
+#
+# Installed with the same Airflow constraints file as requirements-airflow.txt, so the shared
+# transitive packages (pluggy, packaging) stay on the versions the runtime already uses and the
+# test environment matches what the code runs against.
+#
+# pytest and pytest-cov are not in the constraints file, so they are pinned here.
+pytest==9.1.1
+pytest-cov==7.1.0

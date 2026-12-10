@@ -1,0 +1,60 @@
+# Python dependencies for the CoETL Airflow image.
+#
+# Installed with the Airflow constraints file (see Dockerfile):
+#   --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.3.2/constraints-3.12.txt
+#
+# Packages listed WITHOUT a version are pinned by that constraints file - the set of versions
+# Airflow itself tests together. Because the constraints URL is itself version-pinned, this is
+# fully reproducible. Packages listed WITH a version are absent from the constraints file and
+# would otherwise float to whatever is current at build time, so they are pinned here.
+#
+# Every third-party module imported by the DAG components is declared here by name. A package
+# that merely resolves as some other package's transitive dependency is not declared, and is
+# not considered available.
+
+# --- Airflow providers -------------------------------------------------------------------
+# Versions come from the constraints file: postgres 7.0.2, standard 1.19.0. Any newer release
+# on PyPI is outside the tested set.
+apache-airflow-providers-postgres
+apache-airflow-providers-standard
+
+# --- Database ----------------------------------------------------------------------------
+psycopg2-binary
+sqlalchemy
+
+# --- Data handling -----------------------------------------------------------------------
+pandas
+numpy
+scipy
+scikit-learn
+python-dateutil
+
+# --- Extraction components ----------------------------------------------------------------
+requests
+beautifulsoup4
+jsonpath-ng
+chardet
+
+# --- Loading components --------------------------------------------------------------------
+# Not in the constraints file. 0.7.x uses the cramjam backend, so no system libsnappy is needed.
+python-snappy==0.7.3
+# xlsx export (file_export.py). In the constraints file.
+openpyxl
+# xml export (file_export.py): pandas' to_xml parses with lxml. In the constraints file.
+lxml
+
+# --- Storage --------------------------------------------------------------------------------
+# The Supabase Storage client, on its own: no realtime, no websockets. Not in the constraints file;
+# it adds one package, `deprecation`, and runs on the httpx the constraints already pin.
+storage3==2.32.0
+
+# --- Deliberately NOT installed ---------------------------------------------------------------
+# The notebook-execution stack (papermill, scrapbook, jupyter-client, jupyterlab, notebook,
+# jupyter-core, ipykernel) and the apache-airflow-providers-papermill provider that depends on
+# papermill. Nothing currently in the image imports any of it, so it is added alongside the
+# components that need it rather than carried unused.
+#
+# supabase-py, the umbrella package. It cannot be installed alongside Airflow 3.3.2: supabase 2.33.0
+# requires realtime 2.33.0, which caps websockets at <16, while the Airflow constraints pin
+# websockets==16.1.1, and no supabase release lifts that cap. Nothing here needs it: the only
+# part of Supabase a worker uses is Storage, which `storage3` provides without the rest.

@@ -1,0 +1,39 @@
+# CoETL API dependencies, pinned.
+#
+# Advisories re-checked against OSV on 2026-09-09; every version below is the current release and
+# carries no known advisory at that version.
+
+# starlette is FastAPI's HTTP layer. FastAPI requires only `>=0.46.0`, so it is pinned here
+# explicitly: 1.x is where CVE-2026-54283 (form-limit bypass DoS, fixed 1.3.1),
+# CVE-2026-48818 (SSRF via UNC path, fixed 1.1.0), CVE-2026-48817 (fixed 1.1.0) and
+# CVE-2025-62727 (quadratic Range-header parsing, fixed 0.49.1) are all resolved.
+fastapi==0.141.1
+starlette==1.6.0
+pydantic==2.13.5
+uvicorn==0.52.4
+
+# CVE-2026-28684: set_key followed symlinks and could overwrite an arbitrary file. Fixed in 1.2.2.
+python-dotenv==1.2.3
+
+# Async HTTP client for the Airflow REST API. Also the version the Airflow 3.3.2 constraints
+# pin, so both sides of that conversation run the same client.
+httpx==0.28.1
+
+# Verifies the access tokens the auth service issues. No advisories at this version.
+pyjwt==2.15.1
+
+# Required by pydantic's EmailStr, which validates the address on every auth route. Declared
+# directly because pydantic only pulls it in as an optional extra.
+email-validator==2.3.0
+
+# Reads multipart bodies, which is how a file is uploaded. 0.0.20 and earlier carry 14 advisories,
+# among them CVE-2026-24486 (arbitrary file write), CVE-2026-42561 (unbounded part-header DoS) and
+# CVE-2026-53539 (quadratic querystring parsing); 0.0.32 is the current release and has none.
+python-multipart==0.0.32
+
+# The Supabase Storage client, on its own. Used for uploads, with the caller's own token.
+storage3==2.32.0
+
+# The PostgREST client, on its own: saved workflows are read and written through the REST API as the
+# signed-in user. Same family as storage3 and the same few dependencies. No published advisories.
+postgrest==2.33.0

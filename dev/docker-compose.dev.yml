@@ -1,0 +1,58 @@
+# The local test stack: what is added to docker-compose.yml to try the platform on your own machine.
+#
+# Never use this file on a server. It publishes an administrative surface (the Airflow UI) and runs
+# throwaway services, all on the loopback interface only.
+#
+#   docker compose -p coetl-dev --env-file .env.dev -f docker-compose.yml -f dev/docker-compose.dev.yml ...
+#
+# `dev/local.sh` runs that for you, with the environment file `dev/make-env.sh` generates.
+
+services:
+  # A PostgreSQL for a workflow to load into: the target of Create connection, Create table and
+  # Write to DB. Its host name is on the list of databases workflows may reach (DATABASE_ALLOWED_HOSTS).
+  omop-target:
+    image: postgres:17.11-alpine
+    environment:
+      POSTGRES_USER: ${OMOP_DB_USER:?required}
+      POSTGRES_PASSWORD: ${OMOP_DB_PASSWORD:?required}
+      POSTGRES_DB: ${OMOP_DB_NAME:?required}
+    volumes:
+      - omop-target-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - coetl-internal
+    restart: unless-stopped
+
+  # Catches the email the auth service sends (sign-up confirmation, password reset), so nothing
+  # leaves the machine and a reset link can be followed. On the Supabase network because that is
+  # where the auth service sends from.
+  #
+  # Left on its defaults on purpose: it takes mail from anyone and does not offer authentication. If it
+  # did, the auth service would try to log in and refuse to send its credentials over a connection that
+  # is not encrypted, and no email would be sent.
+  mailpit:
+    image: axllent/mailpit:v1.31.6
+    ports:
+      - "127.0.0.1:8025:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - coetl-internal
+      - supabase
+    restart: unless-stopped
+
+  # Lets you watch the runs. Loopback only; in a deployment the Airflow UI is never published.
+  airflow-apiserver:
+    ports:
+      - "127.0.0.1:8080:8080"
+
+volumes:
+  omop-target-data:

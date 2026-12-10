@@ -1,0 +1,121 @@
+# CoETL - test runners.
+#
+# Separate from the base stack rather than a profile inside it: these services bind-mount the
+# working tree, which the deployed stack never does.
+#
+# Three runners, because the code under test runs in two different images and one suite needs a
+# network peer the other two are kept from ever depending on:
+#
+#   docker compose -f docker-compose.test.yml run --rm tests          # components and DAGs
+#   docker compose -f docker-compose.test.yml run --rm backend-tests  # the API
+#   docker compose -f docker-compose.test.yml run --rm rls-tests      # row-level security, live
+#
+# Arguments are passed straight to pytest:
+#
+#   docker compose -f docker-compose.test.yml run --rm tests tests/test_harness.py -v
+
+services:
+  tests:
+    build:
+      context: ./airflow
+      target: test
+    image: coetl-airflow:3.3.2-test
+    # The Airflow entrypoint prepends `airflow` to any command it does not recognise, which turns
+    # `pytest` into `airflow pytest`. Replacing the entrypoint is what avoids that.
+    entrypoint: ["python", "-m", "pytest"]
+    # The container runs as uid 50000 against a read-only mount of the working tree, so pytest
+    # must not try to write .pytest_cache into it. tests/backend belongs to the other runner:
+    # it needs the API's own dependency versions, which this image does not carry. tests/rls
+    # belongs to rls-tests: it needs a live stack, which this runner's network_mode: none refuses.
+    command: ["-p", "no:cacheprovider", "--ignore=tests/backend", "--ignore=tests/rls"]
+    working_dir: /workspace
+    volumes:
+      - ./pyproject.toml:/workspace/pyproject.toml:ro
+      - ./tests:/workspace/tests:ro
+      - ./airflow/dags:/workspace/airflow/dags:ro
+      # Checked as a file: what it requires, how it writes the password file, and that it never
+      # logs a credential.
+      - ./airflow/init.sh:/workspace/airflow/init.sh:ro
+      # The DAG compiler is stdlib-only and lives with the API, but what it emits is only really
+      # verified by Airflow parsing it, which can only happen in this image.
+      - ./backend:/workspace/backend:ro
+      # The Supabase stack's exposure is asserted from its Compose file against the environment
+      # reference, so both are readable here.
+      - ./supabase:/workspace/supabase:ro
+      - ./.env.example:/workspace/.env.example:ro
+      - ./docker-compose.yml:/workspace/docker-compose.yml:ro
+      - ./docker-compose.prod.yml:/workspace/docker-compose.prod.yml:ro
+      # The local test stack: its overlays and scripts are checked as files, and the environment
+      # generator is run for real.
+      - ./dev:/workspace/dev:ro
+      - ./.gitignore:/workspace/.gitignore:ro
+      # The application schema and the script that applies it, checked as files.
+      - ./db:/workspace/db:ro
+      # The scripts that provision and check a deployment's environment, run for real.
+      - ./deploy:/workspace/deploy:ro
+      # The whole checkout, read-only, for the scan that looks for a committed credential in every
+      # file that is or would be in the repository. It is the one thing here that reads all of it.
+      - ./:/repo:ro
+      # The editor's task registry is checked against the components it compiles to, so the one
+      # file that holds it is readable here.
+      - ./frontend/src/components/airflow-tasks/Registry.ts:/workspace/frontend/src/components/airflow-tasks/Registry.ts:ro
+    environment:
+      # Airflow writes airflow.cfg into AIRFLOW_HOME on first import. Somewhere disposable, so a
+      # test run leaves nothing behind and never picks up a previous run's config.
+      AIRFLOW_HOME: /tmp/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      COETL_REPO: /repo
+      # Coverage is opt-in (`--cov`), and its data file cannot live beside the source
+      # because /workspace is mounted read-only.
+      COVERAGE_FILE: /tmp/.coverage
+    # Nothing here talks to a database or a network peer. Enforcing that is what keeps the suite
+    # from quietly growing a dependency on a running stack.
+    network_mode: none
+
+  backend-tests:
+    build:
+      context: ./backend
+      target: test
+    image: coetl-api:0.1.0-test
+    entrypoint: ["python", "-m", "pytest"]
+    # Same reason as above: the working tree is mounted read-only, so no cache is written into it.
+    command: ["-p", "no:cacheprovider", "tests/backend"]
+    working_dir: /workspace
+    volumes:
+      - ./pyproject.toml:/workspace/pyproject.toml:ro
+      - ./tests:/workspace/tests:ro
+      - ./backend:/workspace/backend:ro
+    environment:
+      COVERAGE_FILE: /tmp/.coverage
+    network_mode: none
+
+  # Row-level security is a policy Postgres itself evaluates: there is nothing here a mock could
+  # stand in for. This is the one runner in this file with a network, on purpose, and it needs the
+  # local dev stack already running (`./dev/local.sh up`) - it joins the Supabase network that
+  # stack creates and reads the anon key and gateway address `dev/make-env.sh` already generated
+  # into `.env.dev`. Never point this at anything but a throwaway local stack: it signs up real
+  # auth.users rows and exercises them adversarially.
+  rls-tests:
+    build:
+      context: ./backend
+      target: test
+    image: coetl-api:0.1.0-test
+    entrypoint: ["python", "-m", "pytest"]
+    command: ["-p", "no:cacheprovider", "tests/rls"]
+    working_dir: /workspace
+    volumes:
+      - ./pyproject.toml:/workspace/pyproject.toml:ro
+      - ./tests:/workspace/tests:ro
+    env_file:
+      - .env.dev
+    environment:
+      COVERAGE_FILE: /tmp/.coverage
+    networks:
+      - supabase
+
+networks:
+  # The network the Supabase stack creates for itself - joined, not recreated, exactly as the base
+  # compose file joins it for the backend and the Airflow services that need it.
+  supabase:
+    name: supabase_default
+    external: true

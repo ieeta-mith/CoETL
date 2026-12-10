@@ -1,0 +1,129 @@
+# CoETL - production overlay.
+#
+# Adds to docker-compose.yml what a deployment needs that a development machine does not: the
+# reverse proxy (the only service this overlay publishes beyond loopback) and a resource limit
+# per service, so one container cannot starve the others on a fixed machine. Everything here is
+# additive - the base file still describes what each service does and how it is wired.
+#
+#   docker compose --env-file .env -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# `deploy/start.sh` runs that for you, after checking .env with `deploy/check-env.sh`.
+#
+# The domain and TLS-termination choice are still open (see docs/DEPLOYMENT.md): this proxy
+# serves plain HTTP, for a deployment reachable only on a private network. Moving to a public
+# domain later means adding TLS termination to deploy/Caddyfile - a decision for when a domain
+# exists, not one this file makes for it.
+
+services:
+  airflow-db:
+    # Fixed, so deploy/backup.sh can name it without knowing Compose's project name.
+    container_name: airflow-db
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1g
+
+  airflow-init:
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512m
+
+  airflow-apiserver:
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1g
+
+  # Runs the tasks: the one Airflow service a workflow's own pandas/OMOP work actually runs in,
+  # so it gets the largest share.
+  airflow-scheduler:
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2g
+
+  airflow-dag-processor:
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1g
+
+  coetl-api:
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1g
+
+  coetl-web:
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512m
+
+  # The reverse proxy, and the only service this overlay publishes beyond loopback. It reaches
+  # coetl-api and coetl-web by their container names on coetl-internal, not through either
+  # service's own (loopback-bound) published port, so FORWARDED_ALLOW_IPS has to name this
+  # network's subnet rather than 127.0.0.1 - see the entry below and .env.example. It also joins
+  # `supabase` - the same network coetl-api joins in the base file - for exactly one reason: a
+  # sign-up-confirmation or password-reset email points at the gateway's own /auth/v1/verify, and
+  # that link has to be reachable the same way the app is. Nothing else of the gateway's is
+  # forwarded; see deploy/Caddyfile.
+  caddy:
+    image: caddy:2.10.2-alpine
+    networks:
+      - coetl-internal
+      - supabase
+    ports:
+      - "${PROXY_BIND_HOST:-0.0.0.0}:${PROXY_PORT:?required}:8080"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+    # Caddy's binary carries its own file capability for binding a privileged port, which
+    # `cap_drop: [ALL]` removes outright (verified: with it, the container fails to exec at
+    # all) - so capabilities are left at the image's default instead. Binding :8080 needs no
+    # such capability in the first place; running as an unprivileged, fixed uid is what this
+    # relies on for "not root," and that part is verified working.
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /data:uid=1000,gid=1000
+      - /config:uid=1000,gid=1000
+      - /tmp:uid=1000,gid=1000
+    environment:
+      HOME: /tmp
+      XDG_DATA_HOME: /data
+      XDG_CONFIG_HOME: /config
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      coetl-api:
+        condition: service_healthy
+      coetl-web:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128m
+
+networks:
+  # Given a fixed subnet here (outside the Docker daemon's default-address-pools range, so the
+  # two can never collide) purely so FORWARDED_ALLOW_IPS has one fixed value to name instead of
+  # whatever Compose happened to auto-assign. Change it if 10.138.250.0/24 is already in use on
+  # the deployment machine; FORWARDED_ALLOW_IPS has to change with it.
+  coetl-internal:
+    ipam:
+      config:
+        - subnet: 10.138.250.0/24
